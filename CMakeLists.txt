@@ -20,11 +20,11 @@ juce_add_gui_app(ROYAL_AUDIO_PROCESSOR
 juce_generate_juce_header(ROYAL_AUDIO_PROCESSOR)
 
 target_sources(ROYAL_AUDIO_PROCESSOR PRIVATE
-  Source/Main.cpp
-  Source/AudioEngine.h
-  Source/AudioEngine.cpp
-  Source/MainComponent.h
-  Source/MainComponent.cpp)
+  Main.cpp
+  AudioEngine.h
+  AudioEngine.cpp
+  MainComponent.h
+  MainComponent.cpp)
 
 target_compile_definitions(ROYAL_AUDIO_PROCESSOR PRIVATE
   JUCE_WEB_BROWSER=0
