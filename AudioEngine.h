@@ -39,6 +39,9 @@ public:
     float getBandGain(int band) const noexcept;
     void resetAllBands() noexcept;
 
+    void setInputGain(float gainDb) noexcept;
+    float getInputGain() const noexcept;
+
     void setMasterGain(float gainDb) noexcept;
     float getMasterGain() const noexcept;
 
@@ -49,6 +52,7 @@ public:
     float getParameter(Parameter p) const noexcept;
 
     void requestStateReset() noexcept;
+    float getLimiterGainReductionDb() const noexcept;
 
     void getSpectrum(std::array<float, spectrumBins>& destination) const noexcept;
     static const std::array<float, bandCount>& getFrequencies() noexcept;
@@ -68,8 +72,11 @@ private:
 
     std::atomic<bool> coefficientsDirty { true };
     std::atomic<bool> resetStateRequested { false };
+    std::atomic<float> inputGainDb { 0.0f };
     std::atomic<float> masterGainDb { 0.0f };
     std::atomic<bool> bypass { false };
+    std::atomic<float> limiterGainReductionDb { 0.0f };
+
     std::array<std::atomic<float>, bandCount> bandGains {};
     std::array<std::atomic<float>, ParameterCount> parameters {};
     std::array<std::array<juce::dsp::IIR::Filter<float>, bandCount>, 2> filters;
@@ -83,7 +90,7 @@ private:
     size_t delayWrite = 0;
     std::array<float, 2> gateEnvelope { 0.0f, 0.0f };
     std::array<float, 2> compEnvelope { 0.0f, 0.0f };
-    std::array<float, 2> limiterGain { 1.0f, 1.0f };
+    float limiterGain = 1.0f;
     std::array<float, 2> exciterLow { 0.0f, 0.0f };
 
     void updateFilterCoefficients() noexcept;

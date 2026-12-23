@@ -46,7 +46,7 @@ void RoyalAudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device)
                      : 48000.0;
 
     const auto block = static_cast<juce::uint32>(
-        device != nullptr ? juce::jmax(1, device->getCurrentBufferSizeSamples()) : 512);
+        device != nullptr ? juce::jmax(1, device->getCurrentBufferSizeSamples()) : 1024);
 
     const juce::dsp::ProcessSpec spec { sampleRate, block, 1 };
     for (auto& channel : filters)
@@ -85,7 +85,8 @@ void RoyalAudioEngine::clearProcessingStateOnAudioThread() noexcept
 
     gateEnvelope = { 0.0f, 0.0f };
     compEnvelope = { 0.0f, 0.0f };
-    limiterGain = { 1.0f, 1.0f };
+    limiterGain = 1.0f;
+    limiterGainReductionDb.store(0.0f, std::memory_order_relaxed);
     exciterLow = { 0.0f, 0.0f };
     reverb.reset();
 
@@ -122,6 +123,16 @@ void RoyalAudioEngine::resetAllBands() noexcept
     for (auto& g : bandGains)
         g.store(0.0f, std::memory_order_relaxed);
     coefficientsDirty.store(true, std::memory_order_release);
+}
+
+void RoyalAudioEngine::setInputGain(float v) noexcept
+{
+    inputGainDb.store(juce::jlimit(-12.0f, 12.0f, v), std::memory_order_relaxed);
+}
+
+float RoyalAudioEngine::getInputGain() const noexcept
+{
+    return inputGainDb.load(std::memory_order_relaxed);
 }
 
 void RoyalAudioEngine::setMasterGain(float v) noexcept
@@ -161,10 +172,14 @@ float RoyalAudioEngine::getParameter(Parameter p) const noexcept
                : 0.0f;
 }
 
+float RoyalAudioEngine::getLimiterGainReductionDb() const noexcept
+{
+    return limiterGainReductionDb.load(std::memory_order_relaxed);
+}
+
 void RoyalAudioEngine::updateFilterCoefficients() noexcept
 {
     const double sr = sampleRate > 0.0 ? sampleRate : 48000.0;
-    // ISO 1/3-octave graphic EQ Q for sharp, distinct band separation.
     constexpr float q = 4.318f;
 
     for (int i = 0; i < bandCount; ++i)
@@ -229,6 +244,7 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
     const bool bp = bypass.load(std::memory_order_relaxed);
     const float sr = static_cast<float>(sampleRate > 0.0 ? sampleRate : 48000.0);
 
+    const float inputGain = juce::Decibels::decibelsToGain(inputGainDb.load(std::memory_order_relaxed));
     const float master = juce::Decibels::decibelsToGain(masterGainDb.load(std::memory_order_relaxed));
     const float gateDb = parameters[GateThreshold].load(std::memory_order_relaxed);
     const float compThrDb = parameters[CompressorThreshold].load(std::memory_order_relaxed);
@@ -242,18 +258,20 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
     const float limit = juce::Decibels::decibelsToGain(parameters[LimiterCeiling].load(std::memory_order_relaxed));
     const float gateThreshold = juce::Decibels::decibelsToGain(gateDb);
 
+    // Precompute smoothing coefficients once per block (avoids expensive std::exp per sample!)
     const float gateAtk = std::exp(-1.0f / (0.005f * sr));
-    const float gateRel = std::exp(-1.0f / (0.120f * sr));
-    const float compAtk = std::exp(-1.0f / (0.010f * sr));
-    const float compRel = std::exp(-1.0f / (0.100f * sr));
-    const float limRel = std::exp(-1.0f / (0.080f * sr));
+    const float gateRel = std::exp(-1.0f / (0.140f * sr));
+    const float compAtk = std::exp(-1.0f / (0.012f * sr));
+    const float compRel = std::exp(-1.0f / (0.150f * sr));
+    // Smooth 180 ms limiter release prevents audible pumping / dropouts on bass peaks.
+    const float limRel = std::exp(-1.0f / (0.180f * sr));
     const float exciterCoeff = std::exp(-2.0f * pi * 2500.0f / sr);
 
     const size_t delaySamples = delayL.size() > 1
         ? juce::jlimit(static_cast<size_t>(1), delayL.size() - 1, static_cast<size_t>(sr * delayMs / 1000.0f))
         : static_cast<size_t>(1);
 
-    // 1. Copy active input -> output. Missing input channels are silent.
+    // 1. Copy input -> output.
     for (int ch = 0; ch < nOut; ++ch)
     {
         float* dst = out[ch];
@@ -269,7 +287,15 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
 
     if (!bp)
     {
-        // 2. 31-Band Graphic EQ (ISO 1/3-octave Q = 4.318)
+        // 2. Input Trim (before EQ & Effects)
+        if (std::abs(inputGain - 1.0f) > 1.0e-4f)
+        {
+            for (int ch = 0; ch < juce::jmin(2, nOut); ++ch)
+                if (out[ch] != nullptr)
+                    juce::FloatVectorOperations::multiply(out[ch], inputGain, n);
+        }
+
+        // 3. 31-Band Graphic EQ (ISO Q = 4.318)
         for (int ch = 0; ch < juce::jmin(2, nOut); ++ch)
         {
             float* chPtr = out[ch];
@@ -281,57 +307,71 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
                 filters[static_cast<size_t>(ch)][static_cast<size_t>(b)].process(ctx);
         }
 
-        // 3. Noise Gate -> Compressor -> Exciter -> Stereo Width -> Delay
+        // 4. Noise Gate -> Compressor -> Exciter -> Stereo Width -> Delay
+        const bool gateOn = (gateDb > -89.0f);
+        const bool compOn = (ratio > 1.01f);
+        const bool exciterOn = (exciter > 0.001f);
+        const bool delayOn = (!delayL.empty() && delMix > 0.001f);
+
         for (int i = 0; i < n; ++i)
         {
             float l = (out[0] != nullptr) ? out[0][i] : 0.0f;
             float r = (nOut > 1 && out[1] != nullptr) ? out[1][i] : l;
             float* s[2] = { &l, &r };
 
-            for (int ch = 0; ch < 2; ++ch)
+            if (gateOn || compOn || exciterOn)
             {
-                float x = *s[ch];
-                const float a = std::abs(x);
-
-                gateEnvelope[static_cast<size_t>(ch)] = (a > gateEnvelope[static_cast<size_t>(ch)])
-                    ? gateAtk * gateEnvelope[static_cast<size_t>(ch)] + (1.0f - gateAtk) * a
-                    : gateRel * gateEnvelope[static_cast<size_t>(ch)] + (1.0f - gateRel) * a;
-                if (gateDb > -89.0f)
+                for (int ch = 0; ch < 2; ++ch)
                 {
-                    const float g = gateEnvelope[static_cast<size_t>(ch)] < gateThreshold
-                        ? juce::jlimit(0.0f, 1.0f, gateEnvelope[static_cast<size_t>(ch)] / juce::jmax(1.0e-6f, gateThreshold))
-                        : 1.0f;
-                    x *= g;
-                }
+                    float x = *s[ch];
+                    const float a = std::abs(x);
 
-                const float aComp = std::abs(x);
-                compEnvelope[static_cast<size_t>(ch)] = (aComp > compEnvelope[static_cast<size_t>(ch)])
-                    ? compAtk * compEnvelope[static_cast<size_t>(ch)] + (1.0f - compAtk) * aComp
-                    : compRel * compEnvelope[static_cast<size_t>(ch)] + (1.0f - compRel) * aComp;
-                if (ratio > 1.01f && compEnvelope[static_cast<size_t>(ch)] > compThr)
-                {
-                    const float levelDb = juce::Decibels::gainToDecibels(compEnvelope[static_cast<size_t>(ch)]);
-                    const float over = levelDb - compThrDb;
-                    const float reduction = over - (over / ratio);
-                    x *= juce::Decibels::decibelsToGain(-reduction);
-                }
+                    if (gateOn)
+                    {
+                        gateEnvelope[static_cast<size_t>(ch)] = (a > gateEnvelope[static_cast<size_t>(ch)])
+                            ? gateAtk * gateEnvelope[static_cast<size_t>(ch)] + (1.0f - gateAtk) * a
+                            : gateRel * gateEnvelope[static_cast<size_t>(ch)] + (1.0f - gateRel) * a;
+                        const float g = gateEnvelope[static_cast<size_t>(ch)] < gateThreshold
+                            ? juce::jlimit(0.0f, 1.0f, gateEnvelope[static_cast<size_t>(ch)] / juce::jmax(1.0e-6f, gateThreshold))
+                            : 1.0f;
+                        x *= g;
+                    }
 
-                if (exciter > 0.001f)
-                {
-                    exciterLow[static_cast<size_t>(ch)] = exciterCoeff * exciterLow[static_cast<size_t>(ch)] + (1.0f - exciterCoeff) * x;
-                    const float hi = x - exciterLow[static_cast<size_t>(ch)];
-                    x += exciter * (std::tanh(hi * 2.0f) - hi * 0.5f);
-                }
+                    if (compOn)
+                    {
+                        const float aComp = std::abs(x);
+                        compEnvelope[static_cast<size_t>(ch)] = (aComp > compEnvelope[static_cast<size_t>(ch)])
+                            ? compAtk * compEnvelope[static_cast<size_t>(ch)] + (1.0f - compAtk) * aComp
+                            : compRel * compEnvelope[static_cast<size_t>(ch)] + (1.0f - compRel) * aComp;
+                        if (compEnvelope[static_cast<size_t>(ch)] > compThr)
+                        {
+                            const float levelDb = juce::Decibels::gainToDecibels(compEnvelope[static_cast<size_t>(ch)]);
+                            const float over = levelDb - compThrDb;
+                            const float reduction = over - (over / ratio);
+                            x *= juce::Decibels::decibelsToGain(-reduction);
+                        }
+                    }
 
-                *s[ch] = x;
+                    if (exciterOn)
+                    {
+                        exciterLow[static_cast<size_t>(ch)] = exciterCoeff * exciterLow[static_cast<size_t>(ch)] + (1.0f - exciterCoeff) * x;
+                        const float hi = x - exciterLow[static_cast<size_t>(ch)];
+                        x += exciter * (std::tanh(hi * 2.0f) - hi * 0.5f);
+                    }
+
+                    *s[ch] = x;
+                }
             }
 
-            const float mid = (l + r) * 0.5f;
-            const float side = (l - r) * 0.5f;
-            l = mid + side * width;
-            r = mid - side * width;
+            if (std::abs(width - 1.0f) > 1.0e-3f)
+            {
+                const float mid = (l + r) * 0.5f;
+                const float side = (l - r) * 0.5f;
+                l = mid + side * width;
+                r = mid - side * width;
+            }
 
-            if (!delayL.empty() && delMix > 0.001f)
+            if (delayOn)
             {
                 const size_t read = (delayWrite + delayL.size() - delaySamples) % delayL.size();
                 const float dl = delayL[read];
@@ -343,13 +383,6 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
                 if (++delayWrite >= delayL.size())
                     delayWrite = 0;
             }
-            else if (!delayL.empty())
-            {
-                delayL[delayWrite] = 0.0f;
-                delayR[delayWrite] = 0.0f;
-                if (++delayWrite >= delayL.size())
-                    delayWrite = 0;
-            }
 
             if (out[0] != nullptr)
                 out[0][i] = l;
@@ -357,7 +390,7 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
                 out[1][i] = r;
         }
 
-        // 4. Reverb (AFTER gate/compressor/exciter so tails stay natural)
+        // 5. Reverb (natural tail after gate/compressor/exciter)
         if (revMix > 0.001f && nOut >= 2 && out[0] != nullptr && out[1] != nullptr)
         {
             reverbParameters.wetLevel = revMix;
@@ -366,7 +399,8 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
             reverb.processStereo(out[0], out[1], n);
         }
 
-        // 5. Master Gain -> Peak Limiter (master boost can NEVER bypass ceiling!)
+        // 6. Master Gain -> Smooth Stereo-Linked Peak Limiter
+        float blockMinGain = 1.0f;
         for (int i = 0; i < n; ++i)
         {
             float l = ((out[0] != nullptr) ? out[0][i] : 0.0f) * master;
@@ -374,15 +408,17 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
 
             const float peak = juce::jmax(std::abs(l), std::abs(r));
             const float target = peak > limit ? limit / juce::jmax(peak, 1.0e-9f) : 1.0f;
-            for (int ch = 0; ch < 2; ++ch)
-            {
-                limiterGain[static_cast<size_t>(ch)] = (target < limiterGain[static_cast<size_t>(ch)])
-                    ? target
-                    : limRel * limiterGain[static_cast<size_t>(ch)] + (1.0f - limRel) * target;
-            }
 
-            l = juce::jlimit(-limit, limit, l * limiterGain[0]);
-            r = juce::jlimit(-limit, limit, r * limiterGain[1]);
+            // Smooth attack & 180ms release eliminates harsh pumping/dropout artifacts.
+            limiterGain = (target < limiterGain)
+                              ? target
+                              : limRel * limiterGain + (1.0f - limRel) * target;
+
+            if (limiterGain < blockMinGain)
+                blockMinGain = limiterGain;
+
+            l = juce::jlimit(-limit, limit, l * limiterGain);
+            r = juce::jlimit(-limit, limit, r * limiterGain);
 
             if (out[0] != nullptr)
                 out[0][i] = std::isfinite(l) ? l : 0.0f;
@@ -392,6 +428,15 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
                 if (out[ch] != nullptr)
                     out[ch][i] = 0.0f;
         }
+
+        const float grDb = blockMinGain < 0.9999f
+                               ? juce::Decibels::gainToDecibels(blockMinGain, -60.0f)
+                               : 0.0f;
+        limiterGainReductionDb.store(grDb, std::memory_order_relaxed);
+    }
+    else
+    {
+        limiterGainReductionDb.store(0.0f, std::memory_order_relaxed);
     }
 
     if (nIn > 0 && in != nullptr && in[0] != nullptr)

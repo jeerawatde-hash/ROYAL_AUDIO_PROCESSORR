@@ -17,26 +17,33 @@ public:
 private:
     void timerCallback() override;
     void sliderValueChanged(juce::Slider*) override;
+    void sliderDragEnded(juce::Slider*) override;
     void buttonClicked(juce::Button*) override;
     void showAudioSettings();
+    void applyPreset(int presetId);
     void switchInputMode(RoyalAudioEngine::InputMode mode);
     void updateModeButtonStyles();
     void updateStatusLabel();
+    void saveSettings();
+    void restoreSettings();
 
     static bool isSystemAudioDeviceName(const juce::String& name);
     static juce::String formatFrequency(float hz);
 
     juce::AudioDeviceManager deviceManager;
     RoyalAudioEngine engine;
+    juce::ApplicationProperties appProperties;
 
-    juce::Label title, status, masterLabel, eqTitle, effectsTitle, spectrumTitle, modeLabel;
-    juce::TextButton systemAudioButton { "YOUTUBE / SYSTEM AUDIO" };
-    juce::TextButton micLineButton { "MIC / LINE INPUT" };
+    juce::Label title, status, modeLabel, masterLabel, inputGainLabel, eqTitle, effectsTitle, spectrumTitle;
+    juce::TextButton systemAudioButton { "YOUTUBE / SYSTEM" };
+    juce::TextButton micLineButton { "MIC / LINE IN" };
     juce::TextButton deviceButton { "AUDIO DEVICES" };
+    juce::TextButton saveButton { "SAVE" };
     juce::TextButton flatButton { "FLAT (0 dB)" };
     juce::TextButton bypassButton { "BYPASS: OFF" };
+    juce::ComboBox presetBox;
 
-    juce::Slider masterGain;
+    juce::Slider masterGain, inputGain;
     std::array<juce::Slider, RoyalAudioEngine::bandCount> bands;
     std::array<juce::Label, RoyalAudioEngine::bandCount> bandLabels;
 
@@ -49,6 +56,7 @@ private:
     juce::String statusNotice;
     bool statusIsError = false;
     bool bypassEnabled = false;
+    bool restoring = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)
 };

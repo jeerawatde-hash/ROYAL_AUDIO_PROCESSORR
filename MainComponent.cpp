@@ -16,13 +16,27 @@ const double ranges[][3] = {
 const double defaults[] = {
     -90.0, -18.0, 1.0, 0.0, 0.0, 250.0, 1.0, 0.0, -1.0
 };
+
+double bell(double hz, double centre, double width, double amount)
+{
+    const double x = std::log2(hz / centre) / width;
+    return amount * std::exp(-0.5 * x * x);
+}
 } // namespace
 
 MainComponent::MainComponent()
 {
     setSize(1360, 960);
 
-    // Start safely with default output open and input closed first until mode switches cleanly.
+    juce::PropertiesFile::Options options;
+    options.applicationName = "ROYAL_AUDIO_PROCESSOR";
+    options.filenameSuffix = "settings";
+    options.folderName = "ROYAL_AUDIO";
+    options.osxLibrarySubFolder = "Application Support";
+    options.storageFormat = juce::PropertiesFile::storeAsXML;
+    appProperties.setStorageParameters(options);
+
+    // Start safely with default output only (no mic auto-open) until restore or user switches mode.
     const auto error = deviceManager.initialiseWithDefaultDevices(0, 2);
     deviceManager.addAudioCallback(&engine);
 
@@ -33,13 +47,26 @@ MainComponent::MainComponent()
 
     addAndMakeVisible(status);
 
-    for (auto* b : { &systemAudioButton, &micLineButton, &deviceButton, &flatButton, &bypassButton })
+    for (auto* b : { &systemAudioButton, &micLineButton, &deviceButton, &saveButton, &flatButton, &bypassButton })
     {
         b->addListener(this);
         addAndMakeVisible(b);
     }
 
-    modeLabel.setText("INPUT MODE", juce::dontSendNotification);
+    presetBox.addItem("CUSTOM", 1);
+    presetBox.addItem("BASS BOOST", 2);
+    presetBox.addItem("VOCAL / SPEECH", 3);
+    presetBox.addItem("POP", 4);
+    presetBox.addItem("ROCK", 5);
+    presetBox.addItem("JAZZ", 6);
+    presetBox.addItem("CLASSICAL", 7);
+    presetBox.addItem("MOVIE / SURROUND", 8);
+    presetBox.addItem("KARAOKE", 9);
+    presetBox.setSelectedId(1, juce::dontSendNotification);
+    presetBox.onChange = [this] { if (!restoring) applyPreset(presetBox.getSelectedId()); };
+    addAndMakeVisible(presetBox);
+
+    modeLabel.setText("MODE", juce::dontSendNotification);
     modeLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
     addAndMakeVisible(modeLabel);
 
@@ -48,14 +75,28 @@ MainComponent::MainComponent()
     addAndMakeVisible(masterLabel);
 
     masterGain.setSliderStyle(juce::Slider::LinearHorizontal);
-    masterGain.setTextBoxStyle(juce::Slider::TextBoxRight, false, 72, 24);
+    masterGain.setTextBoxStyle(juce::Slider::TextBoxRight, false, 70, 24);
     masterGain.setRange(-24.0, 12.0, 0.1);
-    masterGain.setValue(-12.0, juce::dontSendNotification);
-    masterGain.setDoubleClickReturnValue(true, -12.0);
+    masterGain.setValue(-6.0, juce::dontSendNotification);
+    masterGain.setDoubleClickReturnValue(true, -6.0);
     masterGain.setTextValueSuffix(" dB");
     masterGain.addListener(this);
-    engine.setMasterGain(-12.0f);
+    engine.setMasterGain(-6.0f);
     addAndMakeVisible(masterGain);
+
+    inputGainLabel.setText("INPUT TRIM", juce::dontSendNotification);
+    inputGainLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
+    addAndMakeVisible(inputGainLabel);
+
+    inputGain.setSliderStyle(juce::Slider::LinearHorizontal);
+    inputGain.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 24);
+    inputGain.setRange(-12.0, 12.0, 0.1);
+    inputGain.setValue(0.0, juce::dontSendNotification);
+    inputGain.setDoubleClickReturnValue(true, 0.0);
+    inputGain.setTextValueSuffix(" dB");
+    inputGain.addListener(this);
+    engine.setInputGain(0.0f);
+    addAndMakeVisible(inputGain);
 
     eqTitle.setText("31-BAND GRAPHIC EQUALIZER  |  +/-12 dB  |  ISO Q 4.318", juce::dontSendNotification);
     eqTitle.setColour(juce::Label::textColourId, juce::Colours::white);
@@ -85,7 +126,7 @@ MainComponent::MainComponent()
         addAndMakeVisible(l);
     }
 
-    effectsTitle.setText("AUDIO EFFECTS  |  GATE • COMPRESSOR • REVERB • DELAY • WIDTH • EXCITER • LIMITER",
+    effectsTitle.setText("AUDIO EFFECTS  |  GATE | COMPRESSOR | REVERB | DELAY | WIDTH | EXCITER | LIMITER",
                          juce::dontSendNotification);
     effectsTitle.setColour(juce::Label::textColourId, juce::Colours::white);
     addAndMakeVisible(effectsTitle);
@@ -123,13 +164,15 @@ MainComponent::MainComponent()
         statusIsError = true;
     }
 
-    // Default to YouTube / System Audio (never opens Mic automatically at startup).
-    switchInputMode(RoyalAudioEngine::InputMode::SystemAudio);
-    startTimerHz(24);
+    restoreSettings();
+    updateModeButtonStyles();
+    updateStatusLabel();
+    startTimerHz(20);
 }
 
 MainComponent::~MainComponent()
 {
+    saveSettings();
     stopTimer();
     deviceManager.removeAudioCallback(&engine);
     deviceManager.closeAudioDevice();
@@ -152,8 +195,6 @@ void MainComponent::switchInputMode(RoyalAudioEngine::InputMode mode)
 {
     currentMode = mode;
     updateModeButtonStyles();
-
-    // Clear all delay/reverb/envelope buffers so no tail crosses between input modes.
     engine.requestStateReset();
 
     auto* deviceType = deviceManager.getCurrentDeviceTypeObject();
@@ -168,29 +209,17 @@ void MainComponent::switchInputMode(RoyalAudioEngine::InputMode mode)
     if (mode == RoyalAudioEngine::InputMode::SystemAudio)
     {
         for (const auto& name : inputDevices)
-        {
-            if (isSystemAudioDeviceName(name))
-            {
-                chosenInput = name;
-                break;
-            }
-        }
+            if (isSystemAudioDeviceName(name)) { chosenInput = name; break; }
     }
     else
     {
         for (const auto& name : inputDevices)
-        {
-            if (!isSystemAudioDeviceName(name))
-            {
-                chosenInput = name;
-                break;
-            }
-        }
+            if (!isSystemAudioDeviceName(name)) { chosenInput = name; break; }
     }
 
     auto setup = deviceManager.getAudioDeviceSetup();
 
-    // Mutually exclusive: close the previous input device completely before opening the new one.
+    // Mutually exclusive: close previous input completely before opening the new one.
     setup.inputDeviceName = {};
     setup.inputChannels.clear();
     setup.useDefaultInputChannels = false;
@@ -198,14 +227,9 @@ void MainComponent::switchInputMode(RoyalAudioEngine::InputMode mode)
 
     if (chosenInput.isEmpty())
     {
-        if (mode == RoyalAudioEngine::InputMode::SystemAudio)
-        {
-            statusNotice = "MODE: YOUTUBE / SYSTEM AUDIO  |  No loopback device found (install VB-CABLE or enable Stereo Mix, then select in AUDIO DEVICES)";
-        }
-        else
-        {
-            statusNotice = "MODE: MIC / LINE INPUT  |  No microphone/line-in device found (check AUDIO DEVICES)";
-        }
+        statusNotice = (mode == RoyalAudioEngine::InputMode::SystemAudio)
+                           ? "MODE: YOUTUBE / SYSTEM  |  No loopback device found (install VB-CABLE or enable Stereo Mix)"
+                           : "MODE: MIC / LINE IN  |  No microphone/line-in device found";
         statusIsError = true;
         updateStatusLabel();
         return;
@@ -214,6 +238,9 @@ void MainComponent::switchInputMode(RoyalAudioEngine::InputMode mode)
     setup.inputDeviceName = chosenInput;
     setup.inputChannels.setRange(0, 2, true);
     setup.useDefaultInputChannels = false;
+    // Use a stable 1024-sample buffer by default to prevent dropouts with VB-CABLE / Bluetooth.
+    if (setup.bufferSize < 960)
+        setup.bufferSize = 1024;
 
     const auto err = deviceManager.setAudioDeviceSetup(setup, true);
     if (err.isNotEmpty())
@@ -225,6 +252,7 @@ void MainComponent::switchInputMode(RoyalAudioEngine::InputMode mode)
     {
         statusNotice.clear();
         statusIsError = false;
+        saveSettings();
     }
 
     updateStatusLabel();
@@ -252,24 +280,31 @@ void MainComponent::updateStatusLabel()
         return;
     }
 
-    const auto setup = deviceManager.getAudioDeviceSetup();
-    const bool hasDevice = (deviceManager.getCurrentAudioDevice() != nullptr);
-    if (!hasDevice)
+    const auto* dev = deviceManager.getCurrentAudioDevice();
+    if (dev == nullptr)
     {
         status.setColour(juce::Label::textColourId, juce::Colour(0xfffca5a5));
         status.setText("AUDIO DEVICE: NOT OPEN  |  Click AUDIO DEVICES to configure", juce::dontSendNotification);
         return;
     }
 
+    const auto setup = deviceManager.getAudioDeviceSetup();
     const juce::String modeStr = (currentMode == RoyalAudioEngine::InputMode::SystemAudio)
-                                     ? "YOUTUBE / SYSTEM AUDIO"
-                                     : "MIC / LINE INPUT";
+                                     ? "YOUTUBE / SYSTEM"
+                                     : "MIC / LINE IN";
     const juce::String inStr = setup.inputDeviceName.isNotEmpty() ? setup.inputDeviceName : "<< none >>";
     const juce::String outStr = setup.outputDeviceName.isNotEmpty() ? setup.outputDeviceName : "<< none >>";
+    const int sr = static_cast<int>(dev->getCurrentSampleRate());
+    const int buf = dev->getCurrentBufferSizeSamples();
+    const float grDb = engine.getLimiterGainReductionDb();
+
+    juce::String text = "READY  |  " + modeStr + "  |  IN: " + inStr + "  ->  OUT: " + outStr
+                        + "  |  " + juce::String(sr) + " Hz / " + juce::String(buf) + " smp";
+    if (grDb < -0.2f)
+        text += "  |  LIMITER GR: " + juce::String(grDb, 1) + " dB";
 
     status.setColour(juce::Label::textColourId, juce::Colour(0xff86efac));
-    status.setText("READY  |  " + modeStr + "  |  IN: " + inStr + "  ->  OUT: " + outStr,
-                   juce::dontSendNotification);
+    status.setText(text, juce::dontSendNotification);
 }
 
 juce::String MainComponent::formatFrequency(float hz)
@@ -293,6 +328,176 @@ void MainComponent::showAudioSettings()
     o.useNativeTitleBar = true;
     o.resizable = true;
     o.launchAsync();
+}
+
+void MainComponent::applyPreset(int id)
+{
+    const auto& f = RoyalAudioEngine::getFrequencies();
+    for (int i = 0; i < RoyalAudioEngine::bandCount; ++i)
+    {
+        const double hz = f[static_cast<size_t>(i)];
+        double g = 0.0;
+        switch (id)
+        {
+            case 2: g = bell(hz, 65, 1.25, 5.0) + bell(hz, 120, 1.1, 2.0) - bell(hz, 350, 1.2, 1.0); break;
+            case 3: g = bell(hz, 2200, 1.0, 4.0) - bell(hz, 350, 1.0, 2.0) + bell(hz, 6500, 1.2, 1.0); break;
+            case 4: g = bell(hz, 90, 1.4, 3.0) + bell(hz, 3500, 1.1, 2.5) + bell(hz, 10000, 1.3, 1.5) - bell(hz, 500, 1.0, 1.0); break;
+            case 5: g = bell(hz, 110, 1.3, 4.0) + bell(hz, 2800, 1.0, 3.0) + bell(hz, 9000, 1.3, 2.0) - bell(hz, 450, 1.0, 1.5); break;
+            case 6: g = bell(hz, 100, 1.4, 2.0) + bell(hz, 900, 1.3, 1.0) + bell(hz, 5000, 1.4, 1.5); break;
+            case 7: g = bell(hz, 80, 1.5, 1.0) + bell(hz, 3000, 1.5, 1.0) + bell(hz, 10000, 1.5, 1.0); break;
+            case 8: g = bell(hz, 70, 1.3, 3.0) + bell(hz, 2500, 1.2, 2.0) + bell(hz, 8000, 1.3, 1.5); break;
+            case 9: g = bell(hz, 180, 1.2, -2.0) + bell(hz, 2500, 0.9, 4.0) + bell(hz, 7000, 1.2, 1.0); break;
+            default: g = 0.0; break;
+        }
+        g = juce::jlimit(-8.0, 8.0, g);
+        bands[static_cast<size_t>(i)].setValue(g, juce::dontSendNotification);
+        engine.setBandGain(i, static_cast<float>(g));
+    }
+
+    for (int i = 0; i < effectCount; ++i)
+        effectSliders[static_cast<size_t>(i)].setValue(defaults[i], juce::dontSendNotification);
+
+    if (id == 8)
+    {
+        effectSliders[6].setValue(1.18, juce::dontSendNotification);
+        effectSliders[3].setValue(0.08, juce::dontSendNotification);
+    }
+    if (id == 9)
+    {
+        effectSliders[1].setValue(-24.0, juce::dontSendNotification);
+        effectSliders[2].setValue(2.0, juce::dontSendNotification);
+    }
+
+    for (int i = 0; i < effectCount; ++i)
+        engine.setParameter(static_cast<RoyalAudioEngine::Parameter>(i),
+                            static_cast<float>(effectSliders[static_cast<size_t>(i)].getValue()));
+
+    presetBox.setSelectedId(id, juce::dontSendNotification);
+    saveSettings();
+}
+
+void MainComponent::saveSettings()
+{
+    auto* props = appProperties.getUserSettings();
+    if (props == nullptr)
+        return;
+
+    juce::XmlElement root("ROYAL_AUDIO_SETTINGS");
+    root.setAttribute("version", 3);
+    root.setAttribute("masterGain", masterGain.getValue());
+    root.setAttribute("inputGain", inputGain.getValue());
+    root.setAttribute("bypass", bypassEnabled);
+    root.setAttribute("preset", presetBox.getSelectedId());
+    root.setAttribute("inputMode", currentMode == RoyalAudioEngine::InputMode::SystemAudio ? "system" : "mic");
+
+    juce::AudioDeviceManager::AudioDeviceSetup setup;
+    deviceManager.getAudioDeviceSetup(setup);
+    auto* device = new juce::XmlElement("DEVICE");
+    device->setAttribute("inputName", setup.inputDeviceName);
+    device->setAttribute("outputName", setup.outputDeviceName);
+    device->setAttribute("sampleRate", setup.sampleRate);
+    device->setAttribute("bufferSize", setup.bufferSize);
+    root.addChildElement(device);
+
+    auto* eq = new juce::XmlElement("EQ");
+    root.addChildElement(eq);
+    for (int i = 0; i < RoyalAudioEngine::bandCount; ++i)
+    {
+        auto* band = new juce::XmlElement("BAND");
+        band->setAttribute("index", i);
+        band->setAttribute("gain", bands[static_cast<size_t>(i)].getValue());
+        eq->addChildElement(band);
+    }
+
+    auto* fx = new juce::XmlElement("EFFECTS");
+    root.addChildElement(fx);
+    for (int i = 0; i < effectCount; ++i)
+    {
+        auto* effect = new juce::XmlElement("EFFECT");
+        effect->setAttribute("index", i);
+        effect->setAttribute("value", effectSliders[static_cast<size_t>(i)].getValue());
+        fx->addChildElement(effect);
+    }
+
+    props->setValue("settingsXml", root.toString());
+    props->saveIfNeeded();
+}
+
+void MainComponent::restoreSettings()
+{
+    auto* props = appProperties.getUserSettings();
+    if (props == nullptr)
+        return;
+
+    auto xml = juce::parseXML(props->getValue("settingsXml"));
+    if (!xml || !xml->hasTagName("ROYAL_AUDIO_SETTINGS"))
+    {
+        switchInputMode(RoyalAudioEngine::InputMode::SystemAudio);
+        return;
+    }
+
+    restoring = true;
+    masterGain.setValue(xml->getDoubleAttribute("masterGain", -6.0), juce::dontSendNotification);
+    inputGain.setValue(xml->getDoubleAttribute("inputGain", 0.0), juce::dontSendNotification);
+    engine.setMasterGain(static_cast<float>(masterGain.getValue()));
+    engine.setInputGain(static_cast<float>(inputGain.getValue()));
+
+    bypassEnabled = xml->getBoolAttribute("bypass", false);
+    engine.setBypass(bypassEnabled);
+    bypassButton.setButtonText(bypassEnabled ? "BYPASS: ON" : "BYPASS: OFF");
+
+    const auto modeAttr = xml->getStringAttribute("inputMode", "system");
+    currentMode = (modeAttr == "mic")
+                      ? RoyalAudioEngine::InputMode::MicLineInput
+                      : RoyalAudioEngine::InputMode::SystemAudio;
+
+    if (auto* device = xml->getChildByName("DEVICE"))
+    {
+        juce::AudioDeviceManager::AudioDeviceSetup setup;
+        deviceManager.getAudioDeviceSetup(setup);
+        setup.inputDeviceName = device->getStringAttribute("inputName", setup.inputDeviceName);
+        setup.outputDeviceName = device->getStringAttribute("outputName", setup.outputDeviceName);
+        setup.sampleRate = device->getDoubleAttribute("sampleRate", setup.sampleRate);
+        const int savedBuf = device->getIntAttribute("bufferSize", 1024);
+        setup.bufferSize = savedBuf >= 480 ? savedBuf : 1024;
+        deviceManager.setAudioDeviceSetup(setup, true);
+    }
+    else
+    {
+        switchInputMode(currentMode);
+    }
+
+    presetBox.setSelectedId(xml->getIntAttribute("preset", 1), juce::dontSendNotification);
+
+    if (auto* eq = xml->getChildByName("EQ"))
+    {
+        for (auto* band = eq->getFirstChildElement(); band != nullptr; band = band->getNextElement())
+        {
+            const int i = band->getIntAttribute("index", -1);
+            if (i >= 0 && i < RoyalAudioEngine::bandCount)
+            {
+                const double v = juce::jlimit(-12.0, 12.0, band->getDoubleAttribute("gain", 0.0));
+                bands[static_cast<size_t>(i)].setValue(v, juce::dontSendNotification);
+                engine.setBandGain(i, static_cast<float>(v));
+            }
+        }
+    }
+
+    if (auto* fx = xml->getChildByName("EFFECTS"))
+    {
+        for (auto* effect = fx->getFirstChildElement(); effect != nullptr; effect = effect->getNextElement())
+        {
+            const int i = effect->getIntAttribute("index", -1);
+            if (i >= 0 && i < effectCount)
+            {
+                const double v = juce::jlimit(ranges[i][0], ranges[i][1], effect->getDoubleAttribute("value", defaults[i]));
+                effectSliders[static_cast<size_t>(i)].setValue(v, juce::dontSendNotification);
+                engine.setParameter(static_cast<RoyalAudioEngine::Parameter>(i), static_cast<float>(v));
+            }
+        }
+    }
+
+    restoring = false;
 }
 
 void MainComponent::paint(juce::Graphics& g)
@@ -331,21 +536,26 @@ void MainComponent::paint(juce::Graphics& g)
 
 void MainComponent::resized()
 {
-    title.setBounds(24, 12, 540, 48);
+    title.setBounds(24, 12, 470, 48);
 
     int rx = getWidth() - 20;
-    bypassButton.setBounds(rx - 110, 20, 110, 36); rx -= 118;
-    flatButton.setBounds(rx - 104, 20, 104, 36);   rx -= 112;
-    deviceButton.setBounds(rx - 140, 20, 140, 36);
+    bypassButton.setBounds(rx - 106, 20, 106, 36); rx -= 114;
+    flatButton.setBounds(rx - 96, 20, 96, 36);    rx -= 104;
+    saveButton.setBounds(rx - 72, 20, 72, 36);    rx -= 80;
+    presetBox.setBounds(rx - 148, 20, 148, 36);   rx -= 156;
+    deviceButton.setBounds(rx - 126, 20, 126, 36);
 
     status.setBounds(25, 65, getWidth() - 50, 22);
 
-    modeLabel.setBounds(28, 103, 95, 24);
-    systemAudioButton.setBounds(125, 100, 200, 30);
-    micLineButton.setBounds(333, 100, 155, 30);
+    modeLabel.setBounds(28, 103, 52, 24);
+    systemAudioButton.setBounds(82, 100, 165, 30);
+    micLineButton.setBounds(255, 100, 125, 30);
 
-    masterLabel.setBounds(520, 103, 125, 24);
-    masterGain.setBounds(648, 101, 340, 28);
+    inputGainLabel.setBounds(410, 103, 86, 24);
+    inputGain.setBounds(498, 101, 240, 28);
+
+    masterLabel.setBounds(765, 103, 122, 24);
+    masterGain.setBounds(888, 101, 290, 28);
 
     eqTitle.setBounds(28, 140, 620, 24);
 
@@ -381,8 +591,7 @@ void MainComponent::timerCallback()
 {
     engine.getSpectrum(spectrumData);
 
-    const auto setup = deviceManager.getAudioDeviceSetup();
-    if (setup.inputDeviceName.isNotEmpty() && deviceManager.getCurrentAudioDevice() != nullptr && statusIsError)
+    if (deviceManager.getCurrentAudioDevice() != nullptr && statusIsError)
     {
         statusIsError = false;
         statusNotice.clear();
@@ -394,12 +603,21 @@ void MainComponent::timerCallback()
 
 void MainComponent::sliderValueChanged(juce::Slider* s)
 {
+    if (restoring)
+        return;
+
     if (s == &masterGain)
     {
         engine.setMasterGain(static_cast<float>(s->getValue()));
         return;
     }
+    if (s == &inputGain)
+    {
+        engine.setInputGain(static_cast<float>(s->getValue()));
+        return;
+    }
 
+    presetBox.setSelectedId(1, juce::dontSendNotification);
     for (int i = 0; i < RoyalAudioEngine::bandCount; ++i)
     {
         if (s == &bands[static_cast<size_t>(i)])
@@ -408,7 +626,6 @@ void MainComponent::sliderValueChanged(juce::Slider* s)
             return;
         }
     }
-
     for (int i = 0; i < effectCount; ++i)
     {
         if (s == &effectSliders[static_cast<size_t>(i)])
@@ -417,6 +634,12 @@ void MainComponent::sliderValueChanged(juce::Slider* s)
             return;
         }
     }
+}
+
+void MainComponent::sliderDragEnded(juce::Slider*)
+{
+    if (!restoring)
+        saveSettings();
 }
 
 void MainComponent::buttonClicked(juce::Button* b)
@@ -433,16 +656,23 @@ void MainComponent::buttonClicked(juce::Button* b)
     {
         showAudioSettings();
     }
+    else if (b == &saveButton)
+    {
+        saveSettings();
+    }
     else if (b == &flatButton)
     {
         engine.resetAllBands();
         for (auto& s : bands)
             s.setValue(0.0, juce::dontSendNotification);
+        presetBox.setSelectedId(1, juce::dontSendNotification);
+        saveSettings();
     }
     else if (b == &bypassButton)
     {
         bypassEnabled = !bypassEnabled;
         engine.setBypass(bypassEnabled);
         bypassButton.setButtonText(bypassEnabled ? "BYPASS: ON" : "BYPASS: OFF");
+        saveSettings();
     }
 }
