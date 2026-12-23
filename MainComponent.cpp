@@ -280,7 +280,7 @@ void MainComponent::updateStatusLabel()
         return;
     }
 
-    const auto* dev = deviceManager.getCurrentAudioDevice();
+    auto* dev = deviceManager.getCurrentAudioDevice();
     if (dev == nullptr)
     {
         status.setColour(juce::Label::textColourId, juce::Colour(0xfffca5a5));
