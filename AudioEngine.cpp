@@ -64,6 +64,23 @@ void RoyalAudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device)
     const auto maxDelay = static_cast<size_t>(sampleRate * 2.0) + 2;
     delayL.assign(maxDelay, 0.0f);
     delayR.assign(maxDelay, 0.0f);
+    clearProcessingStateOnAudioThread();
+    resetStateRequested.store(false, std::memory_order_release);
+}
+
+void RoyalAudioEngine::audioDeviceStopped()
+{
+    clearProcessingStateOnAudioThread();
+}
+
+void RoyalAudioEngine::clearProcessingStateOnAudioThread() noexcept
+{
+    for (auto& c : filters)
+        for (auto& f : c)
+            f.reset();
+
+    std::fill(delayL.begin(), delayL.end(), 0.0f);
+    std::fill(delayR.begin(), delayR.end(), 0.0f);
     delayWrite = 0;
 
     gateEnvelope = { 0.0f, 0.0f };
@@ -75,16 +92,13 @@ void RoyalAudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device)
     fftWritePosition = 0;
     fftData.fill(0.0f);
     fftWork.fill(0.0f);
+    for (auto& s : spectrum)
+        s.store(0.0f, std::memory_order_relaxed);
 }
 
-void RoyalAudioEngine::audioDeviceStopped()
+void RoyalAudioEngine::requestStateReset() noexcept
 {
-    for (auto& c : filters)
-        for (auto& f : c)
-            f.reset();
-
-    reverb.reset();
-    limiterGain = { 1.0f, 1.0f };
+    resetStateRequested.store(true, std::memory_order_release);
 }
 
 void RoyalAudioEngine::setBandGain(int b, float v) noexcept
@@ -150,7 +164,8 @@ float RoyalAudioEngine::getParameter(Parameter p) const noexcept
 void RoyalAudioEngine::updateFilterCoefficients() noexcept
 {
     const double sr = sampleRate > 0.0 ? sampleRate : 48000.0;
-    constexpr float q = 1.41f;
+    // ISO 1/3-octave graphic EQ Q for sharp, distinct band separation.
+    constexpr float q = 4.318f;
 
     for (int i = 0; i < bandCount; ++i)
     {
@@ -205,6 +220,9 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
     if (n <= 0 || out == nullptr)
         return;
 
+    if (resetStateRequested.exchange(false, std::memory_order_acquire))
+        clearProcessingStateOnAudioThread();
+
     if (coefficientsDirty.exchange(false, std::memory_order_acquire))
         updateFilterCoefficients();
 
@@ -235,7 +253,7 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
         ? juce::jlimit(static_cast<size_t>(1), delayL.size() - 1, static_cast<size_t>(sr * delayMs / 1000.0f))
         : static_cast<size_t>(1);
 
-    // 1. Copy input -> output (missing input channels are cleared to silence).
+    // 1. Copy active input -> output. Missing input channels are silent.
     for (int ch = 0; ch < nOut; ++ch)
     {
         float* dst = out[ch];
@@ -251,7 +269,7 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
 
     if (!bp)
     {
-        // 2. 31-Band Graphic EQ (fix: pass &channelPtr to AudioBlock, not float*)
+        // 2. 31-Band Graphic EQ (ISO 1/3-octave Q = 4.318)
         for (int ch = 0; ch < juce::jmin(2, nOut); ++ch)
         {
             float* chPtr = out[ch];
@@ -275,7 +293,6 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
                 float x = *s[ch];
                 const float a = std::abs(x);
 
-                // Noise Gate
                 gateEnvelope[static_cast<size_t>(ch)] = (a > gateEnvelope[static_cast<size_t>(ch)])
                     ? gateAtk * gateEnvelope[static_cast<size_t>(ch)] + (1.0f - gateAtk) * a
                     : gateRel * gateEnvelope[static_cast<size_t>(ch)] + (1.0f - gateRel) * a;
@@ -287,7 +304,6 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
                     x *= g;
                 }
 
-                // Compressor
                 const float aComp = std::abs(x);
                 compEnvelope[static_cast<size_t>(ch)] = (aComp > compEnvelope[static_cast<size_t>(ch)])
                     ? compAtk * compEnvelope[static_cast<size_t>(ch)] + (1.0f - compAtk) * aComp
@@ -300,7 +316,6 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
                     x *= juce::Decibels::decibelsToGain(-reduction);
                 }
 
-                // Harmonic Exciter
                 if (exciter > 0.001f)
                 {
                     exciterLow[static_cast<size_t>(ch)] = exciterCoeff * exciterLow[static_cast<size_t>(ch)] + (1.0f - exciterCoeff) * x;
@@ -311,13 +326,11 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
                 *s[ch] = x;
             }
 
-            // Stereo Width (Mid/Side)
             const float mid = (l + r) * 0.5f;
             const float side = (l - r) * 0.5f;
             l = mid + side * width;
             r = mid - side * width;
 
-            // Delay / Echo
             if (!delayL.empty() && delMix > 0.001f)
             {
                 const size_t read = (delayWrite + delayL.size() - delaySamples) % delayL.size();
@@ -353,7 +366,7 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
             reverb.processStereo(out[0], out[1], n);
         }
 
-        // 5. Master Gain -> Peak Limiter (so master boost NEVER bypasses limiter ceiling!)
+        // 5. Master Gain -> Peak Limiter (master boost can NEVER bypass ceiling!)
         for (int i = 0; i < n; ++i)
         {
             float l = ((out[0] != nullptr) ? out[0][i] : 0.0f) * master;

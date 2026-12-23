@@ -5,7 +5,7 @@ class RoyalAudioApplication final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "ROYAL AUDIO PROCESSOR"; }
-    const juce::String getApplicationVersion() override { return "1.3.1"; }
+    const juce::String getApplicationVersion() override { return "1.4.0"; }
     bool moreThanOneInstanceAllowed() override { return true; }
 
     void initialise(const juce::String&) override

@@ -22,7 +22,8 @@ MainComponent::MainComponent()
 {
     setSize(1360, 960);
 
-    const auto error = deviceManager.initialiseWithDefaultDevices(2, 2);
+    // Start safely with default output open and input closed first until mode switches cleanly.
+    const auto error = deviceManager.initialiseWithDefaultDevices(0, 2);
     deviceManager.addAudioCallback(&engine);
 
     title.setText("ROYAL AUDIO PROCESSOR", juce::dontSendNotification);
@@ -30,17 +31,17 @@ MainComponent::MainComponent()
     title.setColour(juce::Label::textColourId, juce::Colour(0xfff8fafc));
     addAndMakeVisible(title);
 
-    status.setText(error.isEmpty() ? "AUDIO ENGINE READY" : "AUDIO DEVICE: " + error,
-                   juce::dontSendNotification);
-    status.setColour(juce::Label::textColourId,
-                     error.isEmpty() ? juce::Colour(0xff86efac) : juce::Colour(0xfffca5a5));
     addAndMakeVisible(status);
 
-    for (auto* b : { &deviceButton, &flatButton, &bypassButton })
+    for (auto* b : { &systemAudioButton, &micLineButton, &deviceButton, &flatButton, &bypassButton })
     {
         b->addListener(this);
         addAndMakeVisible(b);
     }
+
+    modeLabel.setText("INPUT MODE", juce::dontSendNotification);
+    modeLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
+    addAndMakeVisible(modeLabel);
 
     masterLabel.setText("MASTER OUTPUT", juce::dontSendNotification);
     masterLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
@@ -49,13 +50,14 @@ MainComponent::MainComponent()
     masterGain.setSliderStyle(juce::Slider::LinearHorizontal);
     masterGain.setTextBoxStyle(juce::Slider::TextBoxRight, false, 72, 24);
     masterGain.setRange(-24.0, 12.0, 0.1);
-    masterGain.setValue(0.0, juce::dontSendNotification);
-    masterGain.setDoubleClickReturnValue(true, 0.0);
+    masterGain.setValue(-12.0, juce::dontSendNotification);
+    masterGain.setDoubleClickReturnValue(true, -12.0);
     masterGain.setTextValueSuffix(" dB");
     masterGain.addListener(this);
+    engine.setMasterGain(-12.0f);
     addAndMakeVisible(masterGain);
 
-    eqTitle.setText("31-BAND GRAPHIC EQUALIZER  |  +/-12 dB", juce::dontSendNotification);
+    eqTitle.setText("31-BAND GRAPHIC EQUALIZER  |  +/-12 dB  |  ISO Q 4.318", juce::dontSendNotification);
     eqTitle.setColour(juce::Label::textColourId, juce::Colours::white);
     addAndMakeVisible(eqTitle);
 
@@ -115,6 +117,14 @@ MainComponent::MainComponent()
     spectrumTitle.setColour(juce::Label::textColourId, juce::Colours::white);
     addAndMakeVisible(spectrumTitle);
 
+    if (error.isNotEmpty())
+    {
+        statusNotice = "AUDIO DEVICE: " + error;
+        statusIsError = true;
+    }
+
+    // Default to YouTube / System Audio (never opens Mic automatically at startup).
+    switchInputMode(RoyalAudioEngine::InputMode::SystemAudio);
     startTimerHz(24);
 }
 
@@ -123,6 +133,143 @@ MainComponent::~MainComponent()
     stopTimer();
     deviceManager.removeAudioCallback(&engine);
     deviceManager.closeAudioDevice();
+}
+
+bool MainComponent::isSystemAudioDeviceName(const juce::String& name)
+{
+    const auto lower = name.toLowerCase();
+    return lower.contains("cable output")
+           || lower.contains("vb-audio")
+           || lower.contains("stereo mix")
+           || lower.contains("voicemeeter")
+           || lower.contains("what u hear")
+           || lower.contains("loopback")
+           || lower.contains("wave out mix")
+           || lower.contains("blackhole");
+}
+
+void MainComponent::switchInputMode(RoyalAudioEngine::InputMode mode)
+{
+    currentMode = mode;
+    updateModeButtonStyles();
+
+    // Clear all delay/reverb/envelope buffers so no tail crosses between input modes.
+    engine.requestStateReset();
+
+    auto* deviceType = deviceManager.getCurrentDeviceTypeObject();
+    if (deviceType != nullptr)
+        deviceType->scanForDevices();
+
+    const juce::StringArray inputDevices = (deviceType != nullptr)
+                                               ? deviceType->getDeviceNames(true)
+                                               : juce::StringArray {};
+
+    juce::String chosenInput;
+    if (mode == RoyalAudioEngine::InputMode::SystemAudio)
+    {
+        for (const auto& name : inputDevices)
+        {
+            if (isSystemAudioDeviceName(name))
+            {
+                chosenInput = name;
+                break;
+            }
+        }
+    }
+    else
+    {
+        for (const auto& name : inputDevices)
+        {
+            if (!isSystemAudioDeviceName(name))
+            {
+                chosenInput = name;
+                break;
+            }
+        }
+    }
+
+    auto setup = deviceManager.getAudioDeviceSetup();
+
+    // Mutually exclusive: close the previous input device completely before opening the new one.
+    setup.inputDeviceName = {};
+    setup.inputChannels.clear();
+    setup.useDefaultInputChannels = false;
+    deviceManager.setAudioDeviceSetup(setup, true);
+
+    if (chosenInput.isEmpty())
+    {
+        if (mode == RoyalAudioEngine::InputMode::SystemAudio)
+        {
+            statusNotice = "MODE: YOUTUBE / SYSTEM AUDIO  |  No loopback device found (install VB-CABLE or enable Stereo Mix, then select in AUDIO DEVICES)";
+        }
+        else
+        {
+            statusNotice = "MODE: MIC / LINE INPUT  |  No microphone/line-in device found (check AUDIO DEVICES)";
+        }
+        statusIsError = true;
+        updateStatusLabel();
+        return;
+    }
+
+    setup.inputDeviceName = chosenInput;
+    setup.inputChannels.setRange(0, 2, true);
+    setup.useDefaultInputChannels = false;
+
+    const auto err = deviceManager.setAudioDeviceSetup(setup, true);
+    if (err.isNotEmpty())
+    {
+        statusNotice = "FAILED TO OPEN " + chosenInput + ": " + err;
+        statusIsError = true;
+    }
+    else
+    {
+        statusNotice.clear();
+        statusIsError = false;
+    }
+
+    updateStatusLabel();
+}
+
+void MainComponent::updateModeButtonStyles()
+{
+    const bool isSys = (currentMode == RoyalAudioEngine::InputMode::SystemAudio);
+    const juce::Colour activeBg(0xff0284c7);
+    const juce::Colour inactiveBg(0xff1e293b);
+
+    systemAudioButton.setColour(juce::TextButton::buttonColourId, isSys ? activeBg : inactiveBg);
+    systemAudioButton.setColour(juce::TextButton::textColourOffId, isSys ? juce::Colours::white : juce::Colour(0xff94a3b8));
+
+    micLineButton.setColour(juce::TextButton::buttonColourId, !isSys ? activeBg : inactiveBg);
+    micLineButton.setColour(juce::TextButton::textColourOffId, !isSys ? juce::Colours::white : juce::Colour(0xff94a3b8));
+}
+
+void MainComponent::updateStatusLabel()
+{
+    if (statusIsError && statusNotice.isNotEmpty())
+    {
+        status.setColour(juce::Label::textColourId, juce::Colour(0xfffca5a5));
+        status.setText(statusNotice, juce::dontSendNotification);
+        return;
+    }
+
+    const auto setup = deviceManager.getAudioDeviceSetup();
+    const bool hasDevice = (deviceManager.getCurrentAudioDevice() != nullptr);
+    if (!hasDevice)
+    {
+        status.setColour(juce::Label::textColourId, juce::Colour(0xfffca5a5));
+        status.setText("AUDIO DEVICE: NOT OPEN  |  Click AUDIO DEVICES to configure", juce::dontSendNotification);
+        return;
+    }
+
+    const juce::String modeStr = (currentMode == RoyalAudioEngine::InputMode::SystemAudio)
+                                     ? "YOUTUBE / SYSTEM AUDIO"
+                                     : "MIC / LINE INPUT";
+    const juce::String inStr = setup.inputDeviceName.isNotEmpty() ? setup.inputDeviceName : "<< none >>";
+    const juce::String outStr = setup.outputDeviceName.isNotEmpty() ? setup.outputDeviceName : "<< none >>";
+
+    status.setColour(juce::Label::textColourId, juce::Colour(0xff86efac));
+    status.setText("READY  |  " + modeStr + "  |  IN: " + inStr + "  ->  OUT: " + outStr,
+                   juce::dontSendNotification);
 }
 
 juce::String MainComponent::formatFrequency(float hz)
@@ -192,9 +339,15 @@ void MainComponent::resized()
     deviceButton.setBounds(rx - 140, 20, 140, 36);
 
     status.setBounds(25, 65, getWidth() - 50, 22);
-    masterLabel.setBounds(28, 103, 140, 24);
-    masterGain.setBounds(170, 101, 390, 28);
-    eqTitle.setBounds(28, 140, 600, 24);
+
+    modeLabel.setBounds(28, 103, 95, 24);
+    systemAudioButton.setBounds(125, 100, 200, 30);
+    micLineButton.setBounds(333, 100, 155, 30);
+
+    masterLabel.setBounds(520, 103, 125, 24);
+    masterGain.setBounds(648, 101, 340, 28);
+
+    eqTitle.setBounds(28, 140, 620, 24);
 
     const int left = 24;
     const int top = 166;
@@ -228,12 +381,13 @@ void MainComponent::timerCallback()
 {
     engine.getSpectrum(spectrumData);
 
-    const bool hasDevice = (deviceManager.getCurrentAudioDevice() != nullptr);
-    if (hasDevice && !status.getText().startsWith("AUDIO ENGINE READY"))
+    const auto setup = deviceManager.getAudioDeviceSetup();
+    if (setup.inputDeviceName.isNotEmpty() && deviceManager.getCurrentAudioDevice() != nullptr && statusIsError)
     {
-        status.setText("AUDIO ENGINE READY", juce::dontSendNotification);
-        status.setColour(juce::Label::textColourId, juce::Colour(0xff86efac));
+        statusIsError = false;
+        statusNotice.clear();
     }
+    updateStatusLabel();
 
     repaint(24, 782, getWidth() - 48, juce::jmax(80, getHeight() - 796));
 }
@@ -267,7 +421,15 @@ void MainComponent::sliderValueChanged(juce::Slider* s)
 
 void MainComponent::buttonClicked(juce::Button* b)
 {
-    if (b == &deviceButton)
+    if (b == &systemAudioButton)
+    {
+        switchInputMode(RoyalAudioEngine::InputMode::SystemAudio);
+    }
+    else if (b == &micLineButton)
+    {
+        switchInputMode(RoyalAudioEngine::InputMode::MicLineInput);
+    }
+    else if (b == &deviceButton)
     {
         showAudioSettings();
     }
