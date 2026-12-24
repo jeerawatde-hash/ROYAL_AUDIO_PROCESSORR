@@ -1,6 +1,7 @@
 #pragma once
 #include <JuceHeader.h>
 #include "AudioEngine.h"
+#include <memory>
 
 class MainComponent final : public juce::Component,
                             private juce::Timer,
@@ -26,6 +27,9 @@ private:
     void updateStatusLabel();
     void saveSettings();
     void restoreSettings();
+    void savePresetFile();
+    void loadPresetFile();
+    void showStatusNotice(const juce::String& message, bool isError = false, int displayTicks = 80);
 
     static bool isSystemAudioDeviceName(const juce::String& name);
     static juce::String formatFrequency(float hz);
@@ -33,12 +37,14 @@ private:
     juce::AudioDeviceManager deviceManager;
     RoyalAudioEngine engine;
     juce::ApplicationProperties appProperties;
+    std::unique_ptr<juce::FileChooser> presetChooser;
 
     juce::Label title, status, modeLabel, masterLabel, inputGainLabel, eqTitle, effectsTitle, spectrumTitle;
     juce::TextButton systemAudioButton { "YOUTUBE / SYSTEM" };
     juce::TextButton micLineButton { "MIC / LINE IN" };
     juce::TextButton deviceButton { "AUDIO DEVICES" };
-    juce::TextButton saveButton { "SAVE" };
+    juce::TextButton saveButton { "SAVE PRESET" };
+    juce::TextButton loadButton { "LOAD PRESET" };
     juce::TextButton flatButton { "FLAT (0 dB)" };
     juce::TextButton bypassButton { "BYPASS: OFF" };
     juce::ComboBox presetBox;
@@ -55,6 +61,7 @@ private:
     RoyalAudioEngine::InputMode currentMode = RoyalAudioEngine::InputMode::SystemAudio;
     juce::String statusNotice;
     bool statusIsError = false;
+    int statusNoticeTicks = 0;
     bool bypassEnabled = false;
     bool restoring = false;
 

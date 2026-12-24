@@ -47,7 +47,7 @@ MainComponent::MainComponent()
 
     addAndMakeVisible(status);
 
-    for (auto* b : { &systemAudioButton, &micLineButton, &deviceButton, &saveButton, &flatButton, &bypassButton })
+    for (auto* b : { &systemAudioButton, &micLineButton, &deviceButton, &saveButton, &loadButton, &flatButton, &bypassButton })
     {
         b->addListener(this);
         addAndMakeVisible(b);
@@ -273,9 +273,10 @@ void MainComponent::updateModeButtonStyles()
 
 void MainComponent::updateStatusLabel()
 {
-    if (statusIsError && statusNotice.isNotEmpty())
+    if (statusNotice.isNotEmpty())
     {
-        status.setColour(juce::Label::textColourId, juce::Colour(0xfffca5a5));
+        status.setColour(juce::Label::textColourId,
+                         statusIsError ? juce::Colour(0xfffca5a5) : juce::Colour(0xff86efac));
         status.setText(statusNotice, juce::dontSendNotification);
         return;
     }
@@ -500,6 +501,160 @@ void MainComponent::restoreSettings()
     restoring = false;
 }
 
+void MainComponent::showStatusNotice(const juce::String& message, bool isError, int displayTicks)
+{
+    statusNotice = message;
+    statusIsError = isError;
+    statusNoticeTicks = displayTicks;
+    updateStatusLabel();
+}
+
+void MainComponent::savePresetFile()
+{
+    saveSettings();
+
+    const auto folder = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                            .getChildFile("ROYAL_AUDIO_PRESETS");
+    folder.createDirectory();
+
+    presetChooser = std::make_unique<juce::FileChooser>(
+        "Save ROYAL AUDIO preset", folder.getChildFile("My Preset.rapreset"), "*.rapreset");
+
+    presetChooser->launchAsync(
+        juce::FileBrowserComponent::saveMode
+            | juce::FileBrowserComponent::canSelectFiles
+            | juce::FileBrowserComponent::warnAboutOverwriting,
+        [this](const juce::FileChooser& chooser)
+        {
+            const auto selected = chooser.getResult();
+            if (selected == juce::File {})
+            {
+                showStatusNotice("PRESET SAVE CANCELLED", false, 50);
+                presetChooser.reset();
+                return;
+            }
+
+            auto target = selected;
+            if (target.getFileExtension().isEmpty())
+                target = target.withFileExtension(".rapreset");
+
+            juce::XmlElement root("ROYAL_AUDIO_SETTINGS");
+            root.setAttribute("version", 3);
+            root.setAttribute("masterGain", masterGain.getValue());
+            root.setAttribute("inputGain", inputGain.getValue());
+            root.setAttribute("bypass", bypassEnabled);
+            root.setAttribute("preset", presetBox.getSelectedId());
+
+            auto* eq = new juce::XmlElement("EQ");
+            root.addChildElement(eq);
+            for (int i = 0; i < RoyalAudioEngine::bandCount; ++i)
+            {
+                auto* band = new juce::XmlElement("BAND");
+                band->setAttribute("index", i);
+                band->setAttribute("gain", bands[static_cast<size_t>(i)].getValue());
+                eq->addChildElement(band);
+            }
+
+            auto* fx = new juce::XmlElement("EFFECTS");
+            root.addChildElement(fx);
+            for (int i = 0; i < effectCount; ++i)
+            {
+                auto* effect = new juce::XmlElement("EFFECT");
+                effect->setAttribute("index", i);
+                effect->setAttribute("value", effectSliders[static_cast<size_t>(i)].getValue());
+                fx->addChildElement(effect);
+            }
+
+            if (!target.replaceWithText(root.toString()))
+                showStatusNotice("PRESET SAVE FAILED: CANNOT WRITE FILE", true, 80);
+            else
+                showStatusNotice("PRESET SAVED: " + target.getFileName(), false, 80);
+
+            presetChooser.reset();
+        });
+}
+
+void MainComponent::loadPresetFile()
+{
+    const auto folder = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                            .getChildFile("ROYAL_AUDIO_PRESETS");
+    folder.createDirectory();
+
+    presetChooser = std::make_unique<juce::FileChooser>(
+        "Load ROYAL AUDIO preset", folder, "*.rapreset");
+
+    presetChooser->launchAsync(
+        juce::FileBrowserComponent::openMode
+            | juce::FileBrowserComponent::canSelectFiles,
+        [this](const juce::FileChooser& chooser)
+        {
+            const auto file = chooser.getResult();
+            if (file == juce::File {})
+            {
+                showStatusNotice("PRESET LOAD CANCELLED", false, 50);
+                presetChooser.reset();
+                return;
+            }
+
+            auto xml = juce::parseXML(file.loadFileAsString());
+            if (!xml || !xml->hasTagName("ROYAL_AUDIO_SETTINGS"))
+            {
+                showStatusNotice("PRESET LOAD FAILED: INVALID PRESET FILE", true, 80);
+                presetChooser.reset();
+                return;
+            }
+
+            // Apply only sound parameters so active audio device and buffer stay untouched.
+            restoring = true;
+
+            const double loadedMaster = juce::jlimit(-24.0, 12.0, xml->getDoubleAttribute("masterGain", masterGain.getValue()));
+            const double loadedInput  = juce::jlimit(-12.0, 12.0, xml->getDoubleAttribute("inputGain", inputGain.getValue()));
+            masterGain.setValue(loadedMaster, juce::dontSendNotification);
+            inputGain.setValue(loadedInput, juce::dontSendNotification);
+            engine.setMasterGain(static_cast<float>(loadedMaster));
+            engine.setInputGain(static_cast<float>(loadedInput));
+
+            bypassEnabled = xml->getBoolAttribute("bypass", false);
+            engine.setBypass(bypassEnabled);
+            bypassButton.setButtonText(bypassEnabled ? "BYPASS: ON" : "BYPASS: OFF");
+
+            presetBox.setSelectedId(xml->getIntAttribute("preset", 1), juce::dontSendNotification);
+
+            if (auto* eq = xml->getChildByName("EQ"))
+            {
+                for (auto* band = eq->getFirstChildElement(); band != nullptr; band = band->getNextElement())
+                {
+                    const int i = band->getIntAttribute("index", -1);
+                    if (i >= 0 && i < RoyalAudioEngine::bandCount)
+                    {
+                        const double v = juce::jlimit(-12.0, 12.0, band->getDoubleAttribute("gain", 0.0));
+                        bands[static_cast<size_t>(i)].setValue(v, juce::dontSendNotification);
+                        engine.setBandGain(i, static_cast<float>(v));
+                    }
+                }
+            }
+
+            if (auto* fx = xml->getChildByName("EFFECTS"))
+            {
+                for (auto* effect = fx->getFirstChildElement(); effect != nullptr; effect = effect->getNextElement())
+                {
+                    const int i = effect->getIntAttribute("index", -1);
+                    if (i >= 0 && i < effectCount)
+                    {
+                        const double v = juce::jlimit(ranges[i][0], ranges[i][1], effect->getDoubleAttribute("value", defaults[i]));
+                        effectSliders[static_cast<size_t>(i)].setValue(v, juce::dontSendNotification);
+                        engine.setParameter(static_cast<RoyalAudioEngine::Parameter>(i), static_cast<float>(v));
+                    }
+                }
+            }
+
+            restoring = false;
+            saveSettings();
+            showStatusNotice("PRESET LOADED: " + file.getFileName(), false, 80);
+            presetChooser.reset();
+        });
+}
+
 void MainComponent::paint(juce::Graphics& g)
 {
     g.fillAll(juce::Colour(0xff0b1120));
@@ -536,14 +691,15 @@ void MainComponent::paint(juce::Graphics& g)
 
 void MainComponent::resized()
 {
-    title.setBounds(24, 12, 470, 48);
+    title.setBounds(24, 12, 430, 48);
 
     int rx = getWidth() - 20;
-    bypassButton.setBounds(rx - 106, 20, 106, 36); rx -= 114;
-    flatButton.setBounds(rx - 96, 20, 96, 36);    rx -= 104;
-    saveButton.setBounds(rx - 72, 20, 72, 36);    rx -= 80;
-    presetBox.setBounds(rx - 148, 20, 148, 36);   rx -= 156;
-    deviceButton.setBounds(rx - 126, 20, 126, 36);
+    bypassButton.setBounds(rx - 102, 20, 102, 36); rx -= 108;
+    flatButton.setBounds(rx - 92, 20, 92, 36);    rx -= 98;
+    loadButton.setBounds(rx - 104, 20, 104, 36);  rx -= 110;
+    saveButton.setBounds(rx - 104, 20, 104, 36);  rx -= 110;
+    presetBox.setBounds(rx - 142, 20, 142, 36);   rx -= 148;
+    deviceButton.setBounds(rx - 120, 20, 120, 36);
 
     status.setBounds(25, 65, getWidth() - 50, 22);
 
@@ -591,7 +747,15 @@ void MainComponent::timerCallback()
 {
     engine.getSpectrum(spectrumData);
 
-    if (deviceManager.getCurrentAudioDevice() != nullptr && statusIsError)
+    if (statusNoticeTicks > 0)
+    {
+        if (--statusNoticeTicks == 0)
+        {
+            statusNotice.clear();
+            statusIsError = false;
+        }
+    }
+    else if (deviceManager.getCurrentAudioDevice() != nullptr && statusIsError)
     {
         statusIsError = false;
         statusNotice.clear();
@@ -658,7 +822,11 @@ void MainComponent::buttonClicked(juce::Button* b)
     }
     else if (b == &saveButton)
     {
-        saveSettings();
+        savePresetFile();
+    }
+    else if (b == &loadButton)
+    {
+        loadPresetFile();
     }
     else if (b == &flatButton)
     {
