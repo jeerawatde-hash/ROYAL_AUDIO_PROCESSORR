@@ -7,15 +7,15 @@ namespace
 const char* effectNames[] = {
     "NOISE GATE (dB)", "COMP THRESH (dB)", "COMP RATIO",
     "REVERB MIX", "DELAY MIX", "DELAY TIME (ms)",
-    "STEREO WIDTH", "EXCITER", "LIMITER CEILING (dB)"
+    "STEREO WIDTH", "EXCITER", "LIMITER CEILING (dB)", "REVERB SIZE"
 };
 const double ranges[][3] = {
     { -90.0, -20.0, 1.0 }, { -60.0, 0.0, 0.5 }, { 1.0, 20.0, 0.1 },
     { 0.0, 0.8, 0.01 },    { 0.0, 0.8, 0.01 },  { 50.0, 1000.0, 1.0 },
-    { 0.0, 2.0, 0.01 },    { 0.0, 1.0, 0.01 },  { -12.0, -0.1, 0.1 }
+    { 0.0, 2.0, 0.01 },    { 0.0, 1.0, 0.01 },  { -12.0, -0.1, 0.1 }, { 0.05, 0.95, 0.01 }
 };
 const double defaults[] = {
-    -90.0, -18.0, 1.0, 0.0, 0.0, 250.0, 1.0, 0.0, -1.0
+    -90.0, -18.0, 1.0, 0.0, 0.0, 250.0, 1.0, 0.0, -1.0, 0.35
 };
 constexpr double twoPi = 6.28318530717958647692;
 
@@ -1640,16 +1640,16 @@ void MainComponent::resized()
     }
 
     effectsTitle.setBounds(28, 560, getWidth() - 56, 22);
-    const int cols = 3;
+    const int cols = 5;
     const int cw = (getWidth() - 70) / cols;
     for (int i = 0; i < effectCount; ++i)
     {
         const int row = i / cols;
         const int col = i % cols;
         const int x = 28 + col * cw;
-        const int y = 588 + row * 48;
-        effectLabels[static_cast<size_t>(i)].setBounds(x, y, cw, 16);
-        effectSliders[static_cast<size_t>(i)].setBounds(x, y + 15, cw - 12, 27);
+        const int y = 598 + row * 64;
+        effectLabels[static_cast<size_t>(i)].setBounds(x, y, cw, 18);
+        effectSliders[static_cast<size_t>(i)].setBounds(x, y + 20, cw - 14, 28);
     }
 
     // Auto-Leveler (AGC) & 3-Band Multiband strip (y=748..798)

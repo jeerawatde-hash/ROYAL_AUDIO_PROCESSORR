@@ -20,7 +20,7 @@ public:
     bool keyPressed(const juce::KeyPress&) override;
 
 private:
-    static constexpr int effectCount = 9;
+    static constexpr int effectCount = 10;
     static constexpr int builtinPresetCount = 9; // IDs 1..9 (1=CUSTOM, 2..9=built-in)
     static constexpr int userPresetIdBase = 100; // IDs 100+ = .rapreset files on disk
 

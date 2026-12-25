@@ -21,7 +21,7 @@ RoyalAudioEngine::RoyalAudioEngine()
         s.store(0.0f, std::memory_order_relaxed);
 
     const float defaults[ParameterCount] = {
-        -90.0f, -18.0f, 1.0f, 0.0f, 0.0f, 250.0f, 1.0f, 0.0f, -1.0f
+        -90.0f, -18.0f, 1.0f, 0.0f, 0.0f, 250.0f, 1.0f, 0.0f, -1.0f, 0.35f
     };
     for (int i = 0; i < ParameterCount; ++i)
         parameters[static_cast<size_t>(i)].store(defaults[i], std::memory_order_relaxed);
@@ -223,8 +223,8 @@ void RoyalAudioEngine::setParameter(Parameter p, float v) noexcept
     if (p < 0 || p >= ParameterCount)
         return;
 
-    static constexpr float lo[ParameterCount] = { -90.0f, -60.0f, 1.0f, 0.0f, 0.0f, 50.0f, 0.0f, 0.0f, -12.0f };
-    static constexpr float hi[ParameterCount] = { -20.0f,   0.0f, 20.0f, 0.8f, 0.8f, 1000.0f, 2.0f, 1.0f, -0.1f };
+    static constexpr float lo[ParameterCount] = { -90.0f, -60.0f, 1.0f, 0.0f, 0.0f, 50.0f, 0.0f, 0.0f, -12.0f, 0.05f };
+    static constexpr float hi[ParameterCount] = { -20.0f,   0.0f, 20.0f, 0.8f, 0.8f, 1000.0f, 2.0f, 1.0f, -0.1f, 0.95f };
     parameters[static_cast<size_t>(p)].store(juce::jlimit(lo[p], hi[p], v), std::memory_order_relaxed);
 }
 
@@ -453,6 +453,7 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
     const float compThr = juce::Decibels::decibelsToGain(compThrDb);
     const float ratio = parameters[CompressorRatio].load(std::memory_order_relaxed);
     const float revMix = parameters[ReverbMix].load(std::memory_order_relaxed);
+    const float revSize = parameters[ReverbSize].load(std::memory_order_relaxed);
     const float delMix = parameters[DelayMix].load(std::memory_order_relaxed);
     const float delayMs = parameters[DelayTimeMs].load(std::memory_order_relaxed);
     const float width = parameters[StereoWidth].load(std::memory_order_relaxed);
@@ -741,6 +742,8 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
         // 5. Reverb (natural tail after gate/compressor/exciter)
         if (revMix > 0.001f && nOut >= 2 && out[0] != nullptr && out[1] != nullptr)
         {
+            reverbParameters.roomSize = revSize;
+            reverbParameters.damping = 0.5f + (1.0f - revSize) * 0.25f;
             reverbParameters.wetLevel = revMix;
             reverbParameters.dryLevel = 1.0f - revMix * 0.5f;
             reverb.setParameters(reverbParameters);

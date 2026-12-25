@@ -13,7 +13,7 @@ public:
     enum Parameter
     {
         GateThreshold, CompressorThreshold, CompressorRatio, ReverbMix,
-        DelayMix, DelayTimeMs, StereoWidth, ExciterAmount, LimiterCeiling,
+        DelayMix, DelayTimeMs, StereoWidth, ExciterAmount, LimiterCeiling, ReverbSize,
         ParameterCount
     };
 
