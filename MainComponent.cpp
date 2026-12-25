@@ -704,20 +704,6 @@ void MainComponent::applySnapshot(const Snapshot& s, bool pushUndoFirst)
     engine.setHighPassHz(static_cast<float>(hpfSlider.getValue()));
     engine.setLowPassHz(static_cast<float>(lpfSlider.getValue()));
 
-    engine.setAgcEnabled(xml->getBoolAttribute("agcEnabled", false));
-    agcTargetSlider.setValue(juce::jlimit(-24.0, -6.0, xml->getDoubleAttribute("agcTargetDb", -14.0)), juce::dontSendNotification);
-    agcBoostSlider.setValue(juce::jlimit(0.0, 12.0, xml->getDoubleAttribute("agcMaxBoostDb", 6.0)), juce::dontSendNotification);
-    engine.setAgcTargetDb(static_cast<float>(agcTargetSlider.getValue()));
-    engine.setAgcMaxBoostDb(static_cast<float>(agcBoostSlider.getValue()));
-    engine.setMultibandEnabled(xml->getBoolAttribute("mbEnabled", false));
-    mbLowSlider.setValue(juce::jlimit(-36.0, 0.0, xml->getDoubleAttribute("mbLowDb", -18.0)), juce::dontSendNotification);
-    mbMidSlider.setValue(juce::jlimit(-36.0, 0.0, xml->getDoubleAttribute("mbMidDb", -18.0)), juce::dontSendNotification);
-    mbHighSlider.setValue(juce::jlimit(-36.0, 0.0, xml->getDoubleAttribute("mbHighDb", -18.0)), juce::dontSendNotification);
-    engine.setMultibandThreshDb(0, static_cast<float>(mbLowSlider.getValue()));
-    engine.setMultibandThreshDb(1, static_cast<float>(mbMidSlider.getValue()));
-    engine.setMultibandThreshDb(2, static_cast<float>(mbHighSlider.getValue()));
-    updateDynamicsButtonStyles();
-
     bypassEnabled = s.bypass;
     engine.setBypass(bypassEnabled);
     bypassButton.setButtonText(bypassEnabled ? "BYPASS: ON" : "BYPASS: OFF");
@@ -1025,6 +1011,20 @@ void MainComponent::restoreSettings()
     engine.setInputGain(static_cast<float>(inputGain.getValue()));
     engine.setHighPassHz(static_cast<float>(hpfSlider.getValue()));
     engine.setLowPassHz(static_cast<float>(lpfSlider.getValue()));
+
+    engine.setAgcEnabled(xml->getBoolAttribute("agcEnabled", false));
+    agcTargetSlider.setValue(juce::jlimit(-24.0, -6.0, xml->getDoubleAttribute("agcTargetDb", -14.0)), juce::dontSendNotification);
+    agcBoostSlider.setValue(juce::jlimit(0.0, 12.0, xml->getDoubleAttribute("agcMaxBoostDb", 6.0)), juce::dontSendNotification);
+    engine.setAgcTargetDb(static_cast<float>(agcTargetSlider.getValue()));
+    engine.setAgcMaxBoostDb(static_cast<float>(agcBoostSlider.getValue()));
+    engine.setMultibandEnabled(xml->getBoolAttribute("mbEnabled", false));
+    mbLowSlider.setValue(juce::jlimit(-36.0, 0.0, xml->getDoubleAttribute("mbLowDb", -18.0)), juce::dontSendNotification);
+    mbMidSlider.setValue(juce::jlimit(-36.0, 0.0, xml->getDoubleAttribute("mbMidDb", -18.0)), juce::dontSendNotification);
+    mbHighSlider.setValue(juce::jlimit(-36.0, 0.0, xml->getDoubleAttribute("mbHighDb", -18.0)), juce::dontSendNotification);
+    engine.setMultibandThreshDb(0, static_cast<float>(mbLowSlider.getValue()));
+    engine.setMultibandThreshDb(1, static_cast<float>(mbMidSlider.getValue()));
+    engine.setMultibandThreshDb(2, static_cast<float>(mbHighSlider.getValue()));
+    updateDynamicsButtonStyles();
 
     bypassEnabled = xml->getBoolAttribute("bypass", false);
     engine.setBypass(bypassEnabled);
