@@ -39,6 +39,11 @@ public:
     float getBandGain(int band) const noexcept;
     void resetAllBands() noexcept;
 
+    void setHighPassHz(float hz) noexcept;
+    float getHighPassHz() const noexcept;
+    void setLowPassHz(float hz) noexcept;
+    float getLowPassHz() const noexcept;
+
     void setInputGain(float gainDb) noexcept;
     float getInputGain() const noexcept;
 
@@ -51,8 +56,17 @@ public:
     void setParameter(Parameter p, float value) noexcept;
     float getParameter(Parameter p) const noexcept;
 
+    void setSpectrumPost(bool post) noexcept;
+    bool isSpectrumPost() const noexcept;
+
+    void consumeOutputPeaks(float& outL, float& outR) noexcept;
+    bool isClippedL() const noexcept;
+    bool isClippedR() const noexcept;
+    void resetClipIndicators() noexcept;
+
     void requestStateReset() noexcept;
     float getLimiterGainReductionDb() const noexcept;
+    double getCurrentSampleRate() const noexcept;
 
     void getSpectrum(std::array<float, spectrumBins>& destination) const noexcept;
     static const std::array<float, bandCount>& getFrequencies() noexcept;
@@ -74,12 +88,22 @@ private:
     std::atomic<bool> resetStateRequested { false };
     std::atomic<float> inputGainDb { 0.0f };
     std::atomic<float> masterGainDb { 0.0f };
+    std::atomic<float> highPassHz { 20.0f };
+    std::atomic<float> lowPassHz { 20000.0f };
     std::atomic<bool> bypass { false };
+    std::atomic<bool> postSpectrum { false };
     std::atomic<float> limiterGainReductionDb { 0.0f };
+    std::atomic<float> peakL { 0.0f };
+    std::atomic<float> peakR { 0.0f };
+    std::atomic<bool> clipL { false };
+    std::atomic<bool> clipR { false };
+    std::atomic<double> activeSampleRate { 48000.0 };
 
     std::array<std::atomic<float>, bandCount> bandGains {};
     std::array<std::atomic<float>, ParameterCount> parameters {};
     std::array<std::array<juce::dsp::IIR::Filter<float>, bandCount>, 2> filters;
+    std::array<juce::dsp::IIR::Filter<float>, 2> hpfFilters;
+    std::array<juce::dsp::IIR::Filter<float>, 2> lpfFilters;
 
     juce::Reverb reverb;
     juce::Reverb::Parameters reverbParameters;

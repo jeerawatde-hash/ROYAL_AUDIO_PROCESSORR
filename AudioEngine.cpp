@@ -44,6 +44,7 @@ void RoyalAudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device)
     sampleRate = (device != nullptr && device->getCurrentSampleRate() > 0.0)
                      ? device->getCurrentSampleRate()
                      : 48000.0;
+    activeSampleRate.store(sampleRate, std::memory_order_relaxed);
 
     const auto block = static_cast<juce::uint32>(
         device != nullptr ? juce::jmax(1, device->getCurrentBufferSizeSamples()) : 1024);
@@ -56,6 +57,13 @@ void RoyalAudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device)
             f.reset();
             f.prepare(spec);
         }
+    }
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        hpfFilters[static_cast<size_t>(ch)].reset();
+        hpfFilters[static_cast<size_t>(ch)].prepare(spec);
+        lpfFilters[static_cast<size_t>(ch)].reset();
+        lpfFilters[static_cast<size_t>(ch)].prepare(spec);
     }
 
     updateFilterCoefficients();
@@ -78,6 +86,11 @@ void RoyalAudioEngine::clearProcessingStateOnAudioThread() noexcept
     for (auto& c : filters)
         for (auto& f : c)
             f.reset();
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        hpfFilters[static_cast<size_t>(ch)].reset();
+        lpfFilters[static_cast<size_t>(ch)].reset();
+    }
 
     std::fill(delayL.begin(), delayL.end(), 0.0f);
     std::fill(delayR.begin(), delayR.end(), 0.0f);
@@ -87,6 +100,8 @@ void RoyalAudioEngine::clearProcessingStateOnAudioThread() noexcept
     compEnvelope = { 0.0f, 0.0f };
     limiterGain = 1.0f;
     limiterGainReductionDb.store(0.0f, std::memory_order_relaxed);
+    peakL.store(0.0f, std::memory_order_relaxed);
+    peakR.store(0.0f, std::memory_order_relaxed);
     exciterLow = { 0.0f, 0.0f };
     reverb.reset();
 
@@ -123,6 +138,28 @@ void RoyalAudioEngine::resetAllBands() noexcept
     for (auto& g : bandGains)
         g.store(0.0f, std::memory_order_relaxed);
     coefficientsDirty.store(true, std::memory_order_release);
+}
+
+void RoyalAudioEngine::setHighPassHz(float hz) noexcept
+{
+    highPassHz.store(juce::jlimit(20.0f, 200.0f, hz), std::memory_order_relaxed);
+    coefficientsDirty.store(true, std::memory_order_release);
+}
+
+float RoyalAudioEngine::getHighPassHz() const noexcept
+{
+    return highPassHz.load(std::memory_order_relaxed);
+}
+
+void RoyalAudioEngine::setLowPassHz(float hz) noexcept
+{
+    lowPassHz.store(juce::jlimit(4000.0f, 20000.0f, hz), std::memory_order_relaxed);
+    coefficientsDirty.store(true, std::memory_order_release);
+}
+
+float RoyalAudioEngine::getLowPassHz() const noexcept
+{
+    return lowPassHz.load(std::memory_order_relaxed);
 }
 
 void RoyalAudioEngine::setInputGain(float v) noexcept
@@ -172,9 +209,46 @@ float RoyalAudioEngine::getParameter(Parameter p) const noexcept
                : 0.0f;
 }
 
+void RoyalAudioEngine::setSpectrumPost(bool post) noexcept
+{
+    postSpectrum.store(post, std::memory_order_relaxed);
+}
+
+bool RoyalAudioEngine::isSpectrumPost() const noexcept
+{
+    return postSpectrum.load(std::memory_order_relaxed);
+}
+
+void RoyalAudioEngine::consumeOutputPeaks(float& outL, float& outR) noexcept
+{
+    outL = peakL.exchange(0.0f, std::memory_order_relaxed);
+    outR = peakR.exchange(0.0f, std::memory_order_relaxed);
+}
+
+bool RoyalAudioEngine::isClippedL() const noexcept
+{
+    return clipL.load(std::memory_order_relaxed);
+}
+
+bool RoyalAudioEngine::isClippedR() const noexcept
+{
+    return clipR.load(std::memory_order_relaxed);
+}
+
+void RoyalAudioEngine::resetClipIndicators() noexcept
+{
+    clipL.store(false, std::memory_order_relaxed);
+    clipR.store(false, std::memory_order_relaxed);
+}
+
 float RoyalAudioEngine::getLimiterGainReductionDb() const noexcept
 {
     return limiterGainReductionDb.load(std::memory_order_relaxed);
+}
+
+double RoyalAudioEngine::getCurrentSampleRate() const noexcept
+{
+    return activeSampleRate.load(std::memory_order_relaxed);
 }
 
 void RoyalAudioEngine::updateFilterCoefficients() noexcept
@@ -195,6 +269,19 @@ void RoyalAudioEngine::updateFilterCoefficients() noexcept
             if (filter.coefficients != nullptr)
                 *filter.coefficients = coeff;
         }
+    }
+
+    const float hpf = static_cast<float>(juce::jlimit(15.0, sr * 0.4, static_cast<double>(highPassHz.load(std::memory_order_relaxed))));
+    const float lpf = static_cast<float>(juce::jlimit(1000.0, sr * 0.45, static_cast<double>(lowPassHz.load(std::memory_order_relaxed))));
+    const auto hpfCoeff = juce::dsp::IIR::ArrayCoefficients<float>::makeHighPass(sr, hpf, 0.7071f);
+    const auto lpfCoeff = juce::dsp::IIR::ArrayCoefficients<float>::makeLowPass(sr, lpf, 0.7071f);
+
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        if (hpfFilters[static_cast<size_t>(ch)].coefficients != nullptr)
+            *hpfFilters[static_cast<size_t>(ch)].coefficients = hpfCoeff;
+        if (lpfFilters[static_cast<size_t>(ch)].coefficients != nullptr)
+            *lpfFilters[static_cast<size_t>(ch)].coefficients = lpfCoeff;
     }
 }
 
@@ -242,10 +329,16 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
         updateFilterCoefficients();
 
     const bool bp = bypass.load(std::memory_order_relaxed);
+    const bool usePostSpec = postSpectrum.load(std::memory_order_relaxed);
     const float sr = static_cast<float>(sampleRate > 0.0 ? sampleRate : 48000.0);
 
     const float inputGain = juce::Decibels::decibelsToGain(inputGainDb.load(std::memory_order_relaxed));
     const float master = juce::Decibels::decibelsToGain(masterGainDb.load(std::memory_order_relaxed));
+    const float hpfVal = highPassHz.load(std::memory_order_relaxed);
+    const float lpfVal = lowPassHz.load(std::memory_order_relaxed);
+    const bool hpfOn = (hpfVal > 20.5f);
+    const bool lpfOn = (lpfVal < 19950.0f);
+
     const float gateDb = parameters[GateThreshold].load(std::memory_order_relaxed);
     const float compThrDb = parameters[CompressorThreshold].load(std::memory_order_relaxed);
     const float compThr = juce::Decibels::decibelsToGain(compThrDb);
@@ -285,6 +378,14 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
             juce::FloatVectorOperations::clear(dst, n);
     }
 
+    // Feed PRE-EQ spectrum before any processing
+    if (!usePostSpec && nIn > 0 && in != nullptr && in[0] != nullptr)
+    {
+        const float* inR = (nIn > 1 && in[1] != nullptr) ? in[1] : in[0];
+        for (int i = 0; i < n; ++i)
+            pushSpectrumSample(0.5f * (in[0][i] + inR[i]));
+    }
+
     if (!bp)
     {
         // 2. Input Trim (before EQ & Effects)
@@ -295,7 +396,7 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
                     juce::FloatVectorOperations::multiply(out[ch], inputGain, n);
         }
 
-        // 3. 31-Band Graphic EQ (ISO Q = 4.318)
+        // 3. HPF / LPF -> 31-Band Graphic EQ (ISO Q = 4.318)
         for (int ch = 0; ch < juce::jmin(2, nOut); ++ch)
         {
             float* chPtr = out[ch];
@@ -303,6 +404,10 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
                 continue;
             juce::dsp::AudioBlock<float> block(&chPtr, 1, static_cast<size_t>(n));
             juce::dsp::ProcessContextReplacing<float> ctx(block);
+            if (hpfOn)
+                hpfFilters[static_cast<size_t>(ch)].process(ctx);
+            if (lpfOn)
+                lpfFilters[static_cast<size_t>(ch)].process(ctx);
             for (int b = 0; b < bandCount; ++b)
                 filters[static_cast<size_t>(ch)][static_cast<size_t>(b)].process(ctx);
         }
@@ -406,6 +511,11 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
             float l = ((out[0] != nullptr) ? out[0][i] : 0.0f) * master;
             float r = ((nOut > 1 && out[1] != nullptr) ? out[1][i] : l) * master;
 
+            if (std::abs(l) >= 0.999f)
+                clipL.store(true, std::memory_order_relaxed);
+            if (std::abs(r) >= 0.999f)
+                clipR.store(true, std::memory_order_relaxed);
+
             const float peak = juce::jmax(std::abs(l), std::abs(r));
             const float target = peak > limit ? limit / juce::jmax(peak, 1.0e-9f) : 1.0f;
 
@@ -439,9 +549,40 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
         limiterGainReductionDb.store(0.0f, std::memory_order_relaxed);
     }
 
-    if (nIn > 0 && in != nullptr && in[0] != nullptr)
+    // Track output peak meters (L/R)
+    float blkL = 0.0f;
+    float blkR = 0.0f;
+    if (out[0] != nullptr)
     {
         for (int i = 0; i < n; ++i)
-            pushSpectrumSample(in[0][i]);
+            blkL = juce::jmax(blkL, std::abs(out[0][i]));
+    }
+    if (nOut > 1 && out[1] != nullptr)
+    {
+        for (int i = 0; i < n; ++i)
+            blkR = juce::jmax(blkR, std::abs(out[1][i]));
+    }
+    else
+    {
+        blkR = blkL;
+    }
+
+    if (bp)
+    {
+        if (blkL >= 0.999f) clipL.store(true, std::memory_order_relaxed);
+        if (blkR >= 0.999f) clipR.store(true, std::memory_order_relaxed);
+    }
+
+    const float prevL = peakL.load(std::memory_order_relaxed);
+    if (blkL > prevL) peakL.store(blkL, std::memory_order_relaxed);
+    const float prevR = peakR.load(std::memory_order_relaxed);
+    if (blkR > prevR) peakR.store(blkR, std::memory_order_relaxed);
+
+    // Feed POST-EQ spectrum after all processing
+    if (usePostSpec && out[0] != nullptr)
+    {
+        const float* outR = (nOut > 1 && out[1] != nullptr) ? out[1] : out[0];
+        for (int i = 0; i < n; ++i)
+            pushSpectrumSample(0.5f * (out[0][i] + outR[i]));
     }
 }

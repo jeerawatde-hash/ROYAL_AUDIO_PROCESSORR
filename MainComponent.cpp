@@ -1,5 +1,6 @@
 #include "MainComponent.h"
 #include <cmath>
+#include <complex>
 
 namespace
 {
@@ -16,17 +17,184 @@ const double ranges[][3] = {
 const double defaults[] = {
     -90.0, -18.0, 1.0, 0.0, 0.0, 250.0, 1.0, 0.0, -1.0
 };
+constexpr double twoPi = 6.28318530717958647692;
 
 double bell(double hz, double centre, double width, double amount)
 {
     const double x = std::log2(hz / centre) / width;
     return amount * std::exp(-0.5 * x * x);
 }
+
+// Compute |H(e^jw)|^2 for a 6-element normalized biquad {b0, b1, b2, a0, a1, a2}
+double biquadMagSq(const std::array<float, 6>& c, double omega)
+{
+    const double cos1 = std::cos(omega);
+    const double sin1 = std::sin(omega);
+    const double cos2 = std::cos(2.0 * omega);
+    const double sin2 = std::sin(2.0 * omega);
+
+    const double numR = c[0] + c[1] * cos1 + c[2] * cos2;
+    const double numI = -(c[1] * sin1 + c[2] * sin2);
+    const double denR = c[3] + c[4] * cos1 + c[5] * cos2;
+    const double denI = -(c[4] * sin1 + c[5] * sin2);
+
+    const double num = numR * numR + numI * numI;
+    const double den = std::max(1.0e-18, denR * denR + denI * denI);
+    return num / den;
+}
+
+juce::Image createTrayIconImage()
+{
+    juce::Image img(juce::Image::ARGB, 32, 32, true);
+    juce::Graphics g(img);
+    g.setColour(juce::Colour(0xff0284c7));
+    g.fillRoundedRectangle(1.0f, 1.0f, 30.0f, 30.0f, 7.0f);
+    g.setColour(juce::Colours::white);
+    g.setFont(juce::Font(juce::FontOptions(20.0f, juce::Font::bold)));
+    g.drawText("R", 0, 0, 32, 32, juce::Justification::centred);
+    return img;
+}
+
+class RoyalTrayIcon final : public juce::SystemTrayIconComponent
+{
+public:
+    RoyalTrayIcon(std::function<void()> onShow,
+                  std::function<void()> onToggleBypass,
+                  std::function<void()> onOpenRemote,
+                  std::function<void()> onQuit)
+        : showFn(std::move(onShow)),
+          bypassFn(std::move(onToggleBypass)),
+          remoteFn(std::move(onOpenRemote)),
+          quitFn(std::move(onQuit))
+    {
+        const auto img = createTrayIconImage();
+        setIconImage(img, img);
+        setIconTooltip("ROYAL AUDIO PROCESSOR");
+    }
+
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu())
+        {
+            juce::PopupMenu menu;
+            menu.addItem(1, "Show ROYAL AUDIO");
+            menu.addItem(2, "Toggle Bypass");
+            menu.addItem(3, "Mobile Remote (QR)");
+            menu.addSeparator();
+            menu.addItem(4, "Quit");
+            menu.showMenuAsync(juce::PopupMenu::Options(), [this](int result)
+            {
+                if (result == 1 && showFn) showFn();
+                else if (result == 2 && bypassFn) bypassFn();
+                else if (result == 3 && remoteFn) remoteFn();
+                else if (result == 4 && quitFn) quitFn();
+            });
+        }
+        else if (showFn)
+        {
+            showFn();
+        }
+    }
+
+private:
+    std::function<void()> showFn, bypassFn, remoteFn, quitFn;
+};
+
+class RemoteQrPopup final : public juce::Component
+{
+public:
+    explicit RemoteQrPopup(const juce::String& remoteUrl)
+        : url(remoteUrl), qr(SimpleQrCode::encode(remoteUrl.toStdString()))
+    {
+        setSize(380, 465);
+
+        titleLabel.setText("MOBILE REMOTE (SCAN QR)", juce::dontSendNotification);
+        titleLabel.setFont(juce::Font(juce::FontOptions(17.0f, juce::Font::bold)));
+        titleLabel.setJustificationType(juce::Justification::centred);
+        titleLabel.setColour(juce::Label::textColourId, juce::Colour(0xfff8fafc));
+        addAndMakeVisible(titleLabel);
+
+        urlBox.setText(url, juce::dontSendNotification);
+        urlBox.setReadOnly(true);
+        urlBox.setJustification(juce::Justification::centred);
+        urlBox.setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff0f172a));
+        urlBox.setColour(juce::TextEditor::textColourId, juce::Colour(0xff38bdf8));
+        urlBox.setColour(juce::TextEditor::outlineColourId, juce::Colour(0xff334155));
+        addAndMakeVisible(urlBox);
+
+        copyBtn.setButtonText("COPY URL");
+        copyBtn.onClick = [this]
+        {
+            juce::SystemClipboard::copyTextToClipboard(url);
+            copyBtn.setButtonText("COPIED!");
+        };
+        addAndMakeVisible(copyBtn);
+
+        hintLabel.setText(
+            "Connect phone to the same Wi-Fi, then scan with Camera.\n"
+            "Allow Windows Firewall (Private network) if prompted.",
+            juce::dontSendNotification);
+        hintLabel.setFont(juce::Font(juce::FontOptions(12.0f)));
+        hintLabel.setJustificationType(juce::Justification::centred);
+        hintLabel.setColour(juce::Label::textColourId, juce::Colour(0xff94a3b8));
+        addAndMakeVisible(hintLabel);
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        g.fillAll(juce::Colour(0xff111827));
+
+        const int boxSize = 280;
+        const int bx = (getWidth() - boxSize) / 2;
+        const int by = 52;
+
+        g.setColour(juce::Colours::white);
+        g.fillRoundedRectangle(static_cast<float>(bx), static_cast<float>(by),
+                               static_cast<float>(boxSize), static_cast<float>(boxSize), 10.0f);
+
+        if (qr.size <= 0)
+            return;
+
+        const int quiet = 4;
+        const int totalModules = qr.size + quiet * 2;
+        const float cell = static_cast<float>(boxSize) / static_cast<float>(totalModules);
+
+        g.setColour(juce::Colours::black);
+        for (int y = 0; y < qr.size; ++y)
+        {
+            for (int x = 0; x < qr.size; ++x)
+            {
+                if (qr.get(x, y))
+                {
+                    const float rx = static_cast<float>(bx) + static_cast<float>(x + quiet) * cell;
+                    const float ry = static_cast<float>(by) + static_cast<float>(y + quiet) * cell;
+                    g.fillRect(rx, ry, cell + 0.35f, cell + 0.35f);
+                }
+            }
+        }
+    }
+
+    void resized() override
+    {
+        titleLabel.setBounds(16, 12, getWidth() - 32, 30);
+        urlBox.setBounds(24, 348, getWidth() - 48, 28);
+        copyBtn.setBounds((getWidth() - 120) / 2, 384, 120, 30);
+        hintLabel.setBounds(20, 420, getWidth() - 40, 38);
+    }
+
+private:
+    juce::String url;
+    SimpleQrCode qr;
+    juce::Label titleLabel, hintLabel;
+    juce::TextEditor urlBox;
+    juce::TextButton copyBtn;
+};
 } // namespace
 
 MainComponent::MainComponent()
 {
-    setSize(1360, 960);
+    setSize(1380, 980);
+    setWantsKeyboardFocus(true);
 
     juce::PropertiesFile::Options options;
     options.applicationName = "ROYAL_AUDIO_PROCESSOR";
@@ -36,69 +204,94 @@ MainComponent::MainComponent()
     options.storageFormat = juce::PropertiesFile::storeAsXML;
     appProperties.setStorageParameters(options);
 
-    // Start safely with default output only (no mic auto-open) until restore or user switches mode.
+    // Start safely with default output only until restore or user switches mode.
     const auto error = deviceManager.initialiseWithDefaultDevices(0, 2);
     deviceManager.addAudioCallback(&engine);
 
     title.setText("ROYAL AUDIO PROCESSOR", juce::dontSendNotification);
-    title.setFont(juce::Font(juce::FontOptions(28.0f, juce::Font::bold)));
+    title.setFont(juce::Font(juce::FontOptions(24.0f, juce::Font::bold)));
     title.setColour(juce::Label::textColourId, juce::Colour(0xfff8fafc));
     addAndMakeVisible(title);
 
     addAndMakeVisible(status);
 
-    for (auto* b : { &systemAudioButton, &micLineButton, &deviceButton, &saveButton, &loadButton, &flatButton, &bypassButton })
+    for (auto* b : {
+             &deviceButton, &remoteButton, &trayButton, &delPresetButton,
+             &saveButton, &loadButton, &abButton, &copyAbButton, &undoButton,
+             &flatButton, &bypassButton,
+             &systemAudioButton, &micLineButton,
+             &preSpecButton, &postSpecButton })
     {
         b->addListener(this);
         addAndMakeVisible(b);
     }
 
-    presetBox.addItem("CUSTOM", 1);
-    presetBox.addItem("BASS BOOST", 2);
-    presetBox.addItem("VOCAL / SPEECH", 3);
-    presetBox.addItem("POP", 4);
-    presetBox.addItem("ROCK", 5);
-    presetBox.addItem("JAZZ", 6);
-    presetBox.addItem("CLASSICAL", 7);
-    presetBox.addItem("MOVIE / SURROUND", 8);
-    presetBox.addItem("KARAOKE", 9);
-    presetBox.setSelectedId(1, juce::dontSendNotification);
-    presetBox.onChange = [this] { if (!restoring) applyPreset(presetBox.getSelectedId()); };
+    delPresetButton.setTooltip("Delete selected user .rapreset file");
+    trayButton.setTooltip("Hide to System Tray (audio keeps running)");
+    abButton.setTooltip("Toggle A/B compare (shortcut: A)");
+    copyAbButton.setTooltip("Copy current slot to the other slot");
+    undoButton.setTooltip("Undo last reset / preset / load (Ctrl+Z)");
+    bypassButton.setTooltip("Toggle Bypass (Space or B)");
+
+    presetBox.onChange = [this]
+    {
+        if (restoring)
+            return;
+        const int id = presetBox.getSelectedId();
+        if (id >= userPresetIdBase)
+        {
+            const size_t idx = static_cast<size_t>(id - userPresetIdBase);
+            if (idx < userPresetFiles.size())
+                loadPresetFromFile(userPresetFiles[idx], false);
+        }
+        else if (id >= 1 && id <= builtinPresetCount)
+        {
+            applyPreset(id);
+        }
+        delPresetButton.setEnabled(id >= userPresetIdBase);
+    };
     addAndMakeVisible(presetBox);
+    refreshPresetDropdown(1);
 
     modeLabel.setText("MODE", juce::dontSendNotification);
     modeLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
     addAndMakeVisible(modeLabel);
 
-    masterLabel.setText("MASTER OUTPUT", juce::dontSendNotification);
-    masterLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
-    addAndMakeVisible(masterLabel);
+    auto setupTopSlider = [this](juce::Label& lbl, const char* text, juce::Slider& sl,
+                                 double lo, double hi, double step, double def,
+                                 const char* suffix, int boxW)
+    {
+        lbl.setText(text, juce::dontSendNotification);
+        lbl.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
+        lbl.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
+        addAndMakeVisible(lbl);
 
-    masterGain.setSliderStyle(juce::Slider::LinearHorizontal);
-    masterGain.setTextBoxStyle(juce::Slider::TextBoxRight, false, 70, 24);
-    masterGain.setRange(-24.0, 12.0, 0.1);
-    masterGain.setValue(-6.0, juce::dontSendNotification);
-    masterGain.setDoubleClickReturnValue(true, -6.0);
-    masterGain.setTextValueSuffix(" dB");
-    masterGain.addListener(this);
+        sl.setSliderStyle(juce::Slider::LinearHorizontal);
+        sl.setTextBoxStyle(juce::Slider::TextBoxRight, false, boxW, 24);
+        sl.setRange(lo, hi, step);
+        sl.setValue(def, juce::dontSendNotification);
+        sl.setDoubleClickReturnValue(true, def);
+        sl.setTextValueSuffix(suffix);
+        sl.setColour(juce::Slider::thumbColourId, juce::Colour(0xff38bdf8));
+        sl.setColour(juce::Slider::textBoxTextColourId, juce::Colours::white);
+        sl.addListener(this);
+        addAndMakeVisible(sl);
+    };
+
+    setupTopSlider(inputGainLabel, "INPUT", inputGain, -12.0, 12.0, 0.1, 0.0, " dB", 58);
+    setupTopSlider(masterLabel, "MASTER", masterGain, -24.0, 12.0, 0.1, -6.0, " dB", 62);
+    setupTopSlider(hpfLabel, "HPF", hpfSlider, 20.0, 200.0, 1.0, 20.0, " Hz", 58);
+    setupTopSlider(lpfLabel, "LPF", lpfSlider, 4000.0, 20000.0, 50.0, 20000.0, " Hz", 66);
+
+    hpfSlider.setTooltip("Subsonic High-Pass Filter (20 Hz = OFF)");
+    lpfSlider.setTooltip("Low-Pass Air Filter (20000 Hz = OFF)");
     engine.setMasterGain(-6.0f);
-    addAndMakeVisible(masterGain);
-
-    inputGainLabel.setText("INPUT TRIM", juce::dontSendNotification);
-    inputGainLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
-    addAndMakeVisible(inputGainLabel);
-
-    inputGain.setSliderStyle(juce::Slider::LinearHorizontal);
-    inputGain.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 24);
-    inputGain.setRange(-12.0, 12.0, 0.1);
-    inputGain.setValue(0.0, juce::dontSendNotification);
-    inputGain.setDoubleClickReturnValue(true, 0.0);
-    inputGain.setTextValueSuffix(" dB");
-    inputGain.addListener(this);
     engine.setInputGain(0.0f);
-    addAndMakeVisible(inputGain);
+    engine.setHighPassHz(20.0f);
+    engine.setLowPassHz(20000.0f);
 
-    eqTitle.setText("31-BAND GRAPHIC EQUALIZER  |  +/-12 dB  |  ISO Q 4.318", juce::dontSendNotification);
+    eqTitle.setText("31-BAND GRAPHIC EQUALIZER  |  +/-12 dB  |  ISO Q 4.318  |  COMBINED RESPONSE CURVE",
+                    juce::dontSendNotification);
     eqTitle.setColour(juce::Label::textColourId, juce::Colours::white);
     addAndMakeVisible(eqTitle);
 
@@ -113,6 +306,8 @@ MainComponent::MainComponent()
         s.setValue(0.0, juce::dontSendNotification);
         s.setDoubleClickReturnValue(true, 0.0);
         s.setColour(juce::Slider::thumbColourId, juce::Colour(0xff38bdf8));
+        s.setColour(juce::Slider::trackColourId, juce::Colour(0x6638bdf8));
+        s.setColour(juce::Slider::backgroundColourId, juce::Colour(0x44334155));
         s.setColour(juce::Slider::textBoxTextColourId, juce::Colours::white);
         s.setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
         s.addListener(this);
@@ -154,9 +349,14 @@ MainComponent::MainComponent()
         engine.setParameter(static_cast<RoyalAudioEngine::Parameter>(i), static_cast<float>(defaults[i]));
     }
 
-    spectrumTitle.setText("LIVE INPUT SPECTRUM", juce::dontSendNotification);
+    spectrumTitle.setText("LIVE SPECTRUM", juce::dontSendNotification);
     spectrumTitle.setColour(juce::Label::textColourId, juce::Colours::white);
     addAndMakeVisible(spectrumTitle);
+
+    meterTitle.setText("OUTPUT L / R  (CLICK CLIP RESET)", juce::dontSendNotification);
+    meterTitle.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
+    meterTitle.setColour(juce::Label::textColourId, juce::Colours::white);
+    addAndMakeVisible(meterTitle);
 
     if (error.isNotEmpty())
     {
@@ -165,17 +365,46 @@ MainComponent::MainComponent()
     }
 
     restoreSettings();
+    slotA = captureSnapshot();
+    slotB = slotA;
+    slotAActive = true;
+    updateAbButtons();
     updateModeButtonStyles();
+    updateSpectrumButtonStyles();
+    updateEqCurve();
     updateStatusLabel();
+
+    remoteServer = std::make_unique<RoyalRemoteServer>(RoyalRemoteServer::Callbacks {
+        [this] { return buildRemoteStateJson(); },
+        [this](const juce::String& k, const juce::String& v) { handleRemoteCommand(k, v); }
+    });
+
+    trayIcon = std::make_unique<RoyalTrayIcon>(
+        [this] { restoreFromTray(); },
+        [this] { buttonClicked(&bypassButton); },
+        [this] { showRemoteQrDialog(); },
+        [] { juce::JUCEApplicationBase::quit(); });
+
     startTimerHz(20);
 }
 
 MainComponent::~MainComponent()
 {
+    trayIcon.reset();
+    if (remoteServer != nullptr)
+        remoteServer->stopServer();
     saveSettings();
     stopTimer();
     deviceManager.removeAudioCallback(&engine);
     deviceManager.closeAudioDevice();
+}
+
+juce::File MainComponent::getPresetFolder()
+{
+    auto folder = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                      .getChildFile("ROYAL_AUDIO_PRESETS");
+    folder.createDirectory();
+    return folder;
 }
 
 bool MainComponent::isSystemAudioDeviceName(const juce::String& name)
@@ -198,77 +427,118 @@ void MainComponent::switchInputMode(RoyalAudioEngine::InputMode mode)
     engine.requestStateReset();
 
     auto* deviceType = deviceManager.getCurrentDeviceTypeObject();
+    juce::StringArray inputs;
     if (deviceType != nullptr)
+    {
         deviceType->scanForDevices();
+        inputs = deviceType->getDeviceNames(true);
+    }
 
-    const juce::StringArray inputDevices = (deviceType != nullptr)
-                                               ? deviceType->getDeviceNames(true)
-                                               : juce::StringArray {};
+    juce::AudioDeviceManager::AudioDeviceSetup setup;
+    deviceManager.getAudioDeviceSetup(setup);
+    setup.useDefaultOutputChannels = true;
+    setup.useDefaultInputChannels = true;
+    if (setup.bufferSize < 480)
+        setup.bufferSize = 1024;
 
     juce::String chosenInput;
     if (mode == RoyalAudioEngine::InputMode::SystemAudio)
     {
-        for (const auto& name : inputDevices)
-            if (isSystemAudioDeviceName(name)) { chosenInput = name; break; }
+        for (const auto& dev : inputs)
+        {
+            if (isSystemAudioDeviceName(dev))
+            {
+                chosenInput = dev;
+                break;
+            }
+        }
+
+        if (chosenInput.isEmpty())
+        {
+            setup.inputDeviceName = "";
+            deviceManager.setAudioDeviceSetup(setup, true);
+            showStatusNotice(
+                "MODE: YOUTUBE / SYSTEM  |  No loopback device found (install VB-CABLE or select in AUDIO DEVICES)",
+                true, 160);
+            saveSettings();
+            return;
+        }
     }
     else
     {
-        for (const auto& name : inputDevices)
-            if (!isSystemAudioDeviceName(name)) { chosenInput = name; break; }
-    }
+        for (const auto& dev : inputs)
+        {
+            if (!isSystemAudioDeviceName(dev))
+            {
+                chosenInput = dev;
+                break;
+            }
+        }
 
-    auto setup = deviceManager.getAudioDeviceSetup();
-
-    // Mutually exclusive: close previous input completely before opening the new one.
-    setup.inputDeviceName = {};
-    setup.inputChannels.clear();
-    setup.useDefaultInputChannels = false;
-    deviceManager.setAudioDeviceSetup(setup, true);
-
-    if (chosenInput.isEmpty())
-    {
-        statusNotice = (mode == RoyalAudioEngine::InputMode::SystemAudio)
-                           ? "MODE: YOUTUBE / SYSTEM  |  No loopback device found (install VB-CABLE or enable Stereo Mix)"
-                           : "MODE: MIC / LINE IN  |  No microphone/line-in device found";
-        statusIsError = true;
-        updateStatusLabel();
-        return;
+        if (chosenInput.isEmpty())
+        {
+            setup.inputDeviceName = "";
+            deviceManager.setAudioDeviceSetup(setup, true);
+            showStatusNotice("MODE: MIC / LINE IN  |  No microphone/line-in device found", true, 160);
+            saveSettings();
+            return;
+        }
     }
 
     setup.inputDeviceName = chosenInput;
-    setup.inputChannels.setRange(0, 2, true);
-    setup.useDefaultInputChannels = false;
-    // Use a stable 1024-sample buffer by default to prevent dropouts with VB-CABLE / Bluetooth.
-    if (setup.bufferSize < 960)
-        setup.bufferSize = 1024;
-
     const auto err = deviceManager.setAudioDeviceSetup(setup, true);
     if (err.isNotEmpty())
     {
-        statusNotice = "FAILED TO OPEN " + chosenInput + ": " + err;
-        statusIsError = true;
+        showStatusNotice("AUDIO ERROR: " + err, true, 160);
     }
     else
     {
         statusNotice.clear();
         statusIsError = false;
-        saveSettings();
+        statusNoticeTicks = 0;
+        updateStatusLabel();
     }
-
-    updateStatusLabel();
+    saveSettings();
 }
 
 void MainComponent::updateModeButtonStyles()
 {
     const bool isSys = (currentMode == RoyalAudioEngine::InputMode::SystemAudio);
-    const juce::Colour activeBg(0xff0284c7);
-    const juce::Colour inactiveBg(0xff1e293b);
+    const auto activeBg = juce::Colour(0xff0284c7);
+    const auto activeTxt = juce::Colours::white;
+    const auto idleBg = juce::Colour(0xff1e293b);
+    const auto idleTxt = juce::Colour(0xffcbd5e1);
 
-    systemAudioButton.setColour(juce::TextButton::buttonColourId, isSys ? activeBg : inactiveBg);
-    systemAudioButton.setColour(juce::TextButton::textColourOffId, isSys ? juce::Colours::white : juce::Colour(0xff94a3b8));
+    systemAudioButton.setColour(juce::TextButton::buttonColourId, isSys ? activeBg : idleBg);
+    systemAudioButton.setColour(juce::TextButton::textColourOffId, isSys ? activeTxt : idleTxt);
+    micLineButton.setColour(juce::TextButton::buttonColourId, !isSys ? activeBg : idleBg);
+    micLineButton.setColour(juce::TextButton::textColourOffId, !isSys ? activeTxt : idleTxt);
+}
 
-    micLineButton.setColour(juce::TextButton::buttonColourId, !isSys ? activeBg : inactiveBg);
-    micLineButton.setColour(juce::TextButton::textColourOffId, !isSys ? juce::Colours::white : juce::Colour(0xff94a3b8));
+void MainComponent::updateSpectrumButtonStyles()
+{
+    const bool isPost = engine.isSpectrumPost();
+    const auto activeBg = juce::Colour(0xff0284c7);
+    const auto idleBg = juce::Colour(0xff1e293b);
+    preSpecButton.setColour(juce::TextButton::buttonColourId, !isPost ? activeBg : idleBg);
+    postSpecButton.setColour(juce::TextButton::buttonColourId, isPost ? activeBg : idleBg);
+}
+
+void MainComponent::updateAbButtons()
+{
+    abButton.setButtonText(slotAActive ? "A/B: A" : "A/B: B");
+    abButton.setColour(juce::TextButton::buttonColourId,
+                       slotAActive ? juce::Colour(0xff0369a1) : juce::Colour(0xff7c3aed));
+    copyAbButton.setButtonText(slotAActive ? "A>B" : "B>A");
+    undoButton.setEnabled(hasUndo);
+}
+
+void MainComponent::showStatusNotice(const juce::String& message, bool isError, int displayTicks)
+{
+    statusNotice = message;
+    statusIsError = isError;
+    statusNoticeTicks = displayTicks;
+    updateStatusLabel();
 }
 
 void MainComponent::updateStatusLabel()
@@ -308,6 +578,53 @@ void MainComponent::updateStatusLabel()
     status.setText(text, juce::dontSendNotification);
 }
 
+void MainComponent::updateEqCurve()
+{
+    const double sr = engine.getCurrentSampleRate() > 0.0 ? engine.getCurrentSampleRate() : 48000.0;
+    const auto& freqs = RoyalAudioEngine::getFrequencies();
+    constexpr float q = 4.318f;
+
+    std::array<std::array<float, 6>, RoyalAudioEngine::bandCount> coeffs;
+    for (int b = 0; b < RoyalAudioEngine::bandCount; ++b)
+    {
+        const double f = juce::jlimit(10.0, sr * 0.45, static_cast<double>(freqs[static_cast<size_t>(b)]));
+        const float gainDb = static_cast<float>(bands[static_cast<size_t>(b)].getValue());
+        coeffs[static_cast<size_t>(b)] = juce::dsp::IIR::ArrayCoefficients<float>::makePeakFilter(
+            sr, static_cast<float>(f), q, juce::Decibels::decibelsToGain(gainDb));
+    }
+
+    const float hpfVal = static_cast<float>(hpfSlider.getValue());
+    const float lpfVal = static_cast<float>(lpfSlider.getValue());
+    const bool hpfOn = (hpfVal > 20.5f);
+    const bool lpfOn = (lpfVal < 19950.0f);
+    const auto hpfCoeff = juce::dsp::IIR::ArrayCoefficients<float>::makeHighPass(sr, hpfVal, 0.7071f);
+    const auto lpfCoeff = juce::dsp::IIR::ArrayCoefficients<float>::makeLowPass(sr, lpfVal, 0.7071f);
+
+    const double logMin = std::log10(20.0);
+    const double logMax = std::log10(20000.0);
+    const int nPts = static_cast<int>(eqCurveDb.size());
+
+    for (int i = 0; i < nPts; ++i)
+    {
+        const double t = static_cast<double>(i) / static_cast<double>(nPts - 1);
+        const double freq = std::pow(10.0, logMin + t * (logMax - logMin));
+        const double omega = twoPi * freq / sr;
+
+        double magSq = 1.0;
+        if (hpfOn)
+            magSq *= biquadMagSq(hpfCoeff, omega);
+        if (lpfOn)
+            magSq *= biquadMagSq(lpfCoeff, omega);
+        for (int b = 0; b < RoyalAudioEngine::bandCount; ++b)
+            magSq *= biquadMagSq(coeffs[static_cast<size_t>(b)], omega);
+
+        const double db = 10.0 * std::log10(std::max(1.0e-6, magSq));
+        eqCurveDb[static_cast<size_t>(i)] = juce::jlimit(-14.0f, 14.0f, static_cast<float>(db));
+    }
+
+    repaint(18, 155, getWidth() - 36, 390);
+}
+
 juce::String MainComponent::formatFrequency(float hz)
 {
     if (hz >= 1000.0f)
@@ -318,11 +635,187 @@ juce::String MainComponent::formatFrequency(float hz)
     return juce::String(hz, std::abs(hz - std::round(hz)) < 0.05f ? 0 : 1);
 }
 
+MainComponent::Snapshot MainComponent::captureSnapshot() const
+{
+    Snapshot s;
+    s.masterGain = masterGain.getValue();
+    s.inputGain = inputGain.getValue();
+    s.hpfHz = hpfSlider.getValue();
+    s.lpfHz = lpfSlider.getValue();
+    s.bypass = bypassEnabled;
+    s.presetId = presetBox.getSelectedId();
+    for (int i = 0; i < RoyalAudioEngine::bandCount; ++i)
+        s.bands[static_cast<size_t>(i)] = bands[static_cast<size_t>(i)].getValue();
+    for (int i = 0; i < effectCount; ++i)
+        s.effects[static_cast<size_t>(i)] = effectSliders[static_cast<size_t>(i)].getValue();
+    return s;
+}
+
+void MainComponent::pushUndo()
+{
+    undoSnapshot = captureSnapshot();
+    hasUndo = true;
+    updateAbButtons();
+}
+
+void MainComponent::applySnapshot(const Snapshot& s, bool pushUndoFirst)
+{
+    if (pushUndoFirst)
+        pushUndo();
+
+    restoring = true;
+    masterGain.setValue(juce::jlimit(-24.0, 12.0, s.masterGain), juce::dontSendNotification);
+    inputGain.setValue(juce::jlimit(-12.0, 12.0, s.inputGain), juce::dontSendNotification);
+    hpfSlider.setValue(juce::jlimit(20.0, 200.0, s.hpfHz), juce::dontSendNotification);
+    lpfSlider.setValue(juce::jlimit(4000.0, 20000.0, s.lpfHz), juce::dontSendNotification);
+    engine.setMasterGain(static_cast<float>(masterGain.getValue()));
+    engine.setInputGain(static_cast<float>(inputGain.getValue()));
+    engine.setHighPassHz(static_cast<float>(hpfSlider.getValue()));
+    engine.setLowPassHz(static_cast<float>(lpfSlider.getValue()));
+
+    bypassEnabled = s.bypass;
+    engine.setBypass(bypassEnabled);
+    bypassButton.setButtonText(bypassEnabled ? "BYPASS: ON" : "BYPASS: OFF");
+
+    for (int i = 0; i < RoyalAudioEngine::bandCount; ++i)
+    {
+        const double v = juce::jlimit(-12.0, 12.0, s.bands[static_cast<size_t>(i)]);
+        bands[static_cast<size_t>(i)].setValue(v, juce::dontSendNotification);
+        engine.setBandGain(i, static_cast<float>(v));
+    }
+    for (int i = 0; i < effectCount; ++i)
+    {
+        const double v = juce::jlimit(ranges[i][0], ranges[i][1], s.effects[static_cast<size_t>(i)]);
+        effectSliders[static_cast<size_t>(i)].setValue(v, juce::dontSendNotification);
+        engine.setParameter(static_cast<RoyalAudioEngine::Parameter>(i), static_cast<float>(v));
+    }
+
+    if (s.presetId > 0)
+        presetBox.setSelectedId(s.presetId, juce::dontSendNotification);
+    delPresetButton.setEnabled(presetBox.getSelectedId() >= userPresetIdBase);
+    restoring = false;
+
+    updateEqCurve();
+    saveSettings();
+}
+
+void MainComponent::performUndo()
+{
+    if (!hasUndo)
+    {
+        showStatusNotice("NOTHING TO UNDO", false, 40);
+        return;
+    }
+    const Snapshot prev = undoSnapshot;
+    hasUndo = false;
+    applySnapshot(prev, false);
+    updateAbButtons();
+    showStatusNotice("UNDO RESTORED", false, 50);
+}
+
+void MainComponent::toggleAbSlot()
+{
+    if (slotAActive)
+    {
+        slotA = captureSnapshot();
+        slotAActive = false;
+        applySnapshot(slotB, false);
+        showStatusNotice("COMPARE: SWITCHED TO SLOT B", false, 45);
+    }
+    else
+    {
+        slotB = captureSnapshot();
+        slotAActive = true;
+        applySnapshot(slotA, false);
+        showStatusNotice("COMPARE: SWITCHED TO SLOT A", false, 45);
+    }
+    updateAbButtons();
+}
+
+void MainComponent::copyAbSlot()
+{
+    if (slotAActive)
+    {
+        slotB = captureSnapshot();
+        showStatusNotice("COPIED SLOT A -> SLOT B", false, 45);
+    }
+    else
+    {
+        slotA = captureSnapshot();
+        showStatusNotice("COPIED SLOT B -> SLOT A", false, 45);
+    }
+}
+
+void MainComponent::refreshPresetDropdown(int selectId)
+{
+    const bool prevRestoring = restoring;
+    restoring = true;
+
+    const int currentId = (selectId > 0) ? selectId : presetBox.getSelectedId();
+    presetBox.clear(juce::dontSendNotification);
+
+    presetBox.addItem("CUSTOM", 1);
+    presetBox.addItem("BASS BOOST", 2);
+    presetBox.addItem("VOCAL / SPEECH", 3);
+    presetBox.addItem("POP", 4);
+    presetBox.addItem("ROCK", 5);
+    presetBox.addItem("JAZZ", 6);
+    presetBox.addItem("CLASSICAL", 7);
+    presetBox.addItem("MOVIE / SURROUND", 8);
+    presetBox.addItem("KARAOKE", 9);
+
+    userPresetFiles.clear();
+    const auto folder = getPresetFolder();
+    juce::Array<juce::File> files;
+    folder.findChildFiles(files, juce::File::findFiles, false, "*.rapreset");
+    files.sort();
+
+    if (!files.isEmpty())
+    {
+        presetBox.addSeparator();
+        for (int i = 0; i < files.size(); ++i)
+        {
+            userPresetFiles.push_back(files[i]);
+            presetBox.addItem("* " + files[i].getFileNameWithoutExtension(), userPresetIdBase + i);
+        }
+    }
+
+    if (presetBox.indexOfItemId(currentId) >= 0)
+        presetBox.setSelectedId(currentId, juce::dontSendNotification);
+    else
+        presetBox.setSelectedId(1, juce::dontSendNotification);
+
+    delPresetButton.setEnabled(presetBox.getSelectedId() >= userPresetIdBase);
+    restoring = prevRestoring;
+}
+
+void MainComponent::deleteSelectedUserPreset()
+{
+    const int id = presetBox.getSelectedId();
+    if (id < userPresetIdBase)
+        return;
+
+    const size_t idx = static_cast<size_t>(id - userPresetIdBase);
+    if (idx >= userPresetFiles.size())
+        return;
+
+    const auto file = userPresetFiles[idx];
+    const auto name = file.getFileName();
+    if (file.deleteFile())
+    {
+        refreshPresetDropdown(1);
+        showStatusNotice("DELETED PRESET: " + name, false, 60);
+    }
+    else
+    {
+        showStatusNotice("DELETE FAILED: " + name, true, 80);
+    }
+}
+
 void MainComponent::showAudioSettings()
 {
     juce::DialogWindow::LaunchOptions o;
-    o.content.setOwned(new juce::AudioDeviceSelectorComponent(
-        deviceManager, 0, 2, 0, 2, false, false, true, false));
+    o.content.setOwned(new juce::AudioDeviceSelectorComponent(deviceManager, 0, 2, 0, 2, false, false, true, false));
     o.dialogTitle = "ROYAL AUDIO DEVICE SETTINGS";
     o.dialogBackgroundColour = juce::Colour(0xff111827);
     o.escapeKeyTriggersCloseButton = true;
@@ -331,8 +824,25 @@ void MainComponent::showAudioSettings()
     o.launchAsync();
 }
 
+void MainComponent::hideToTray()
+{
+    if (auto* win = findParentComponentOfClass<juce::DocumentWindow>())
+        win->setVisible(false);
+}
+
+void MainComponent::restoreFromTray()
+{
+    if (auto* win = findParentComponentOfClass<juce::DocumentWindow>())
+    {
+        win->setVisible(true);
+        win->setMinimised(false);
+        win->toFront(true);
+    }
+}
+
 void MainComponent::applyPreset(int id)
 {
+    pushUndo();
     const auto& f = RoyalAudioEngine::getFrequencies();
     for (int i = 0; i < RoyalAudioEngine::bandCount; ++i)
     {
@@ -374,6 +884,8 @@ void MainComponent::applyPreset(int id)
                             static_cast<float>(effectSliders[static_cast<size_t>(i)].getValue()));
 
     presetBox.setSelectedId(id, juce::dontSendNotification);
+    delPresetButton.setEnabled(false);
+    updateEqCurve();
     saveSettings();
 }
 
@@ -384,10 +896,13 @@ void MainComponent::saveSettings()
         return;
 
     juce::XmlElement root("ROYAL_AUDIO_SETTINGS");
-    root.setAttribute("version", 3);
+    root.setAttribute("version", 4);
     root.setAttribute("masterGain", masterGain.getValue());
     root.setAttribute("inputGain", inputGain.getValue());
+    root.setAttribute("hpfHz", hpfSlider.getValue());
+    root.setAttribute("lpfHz", lpfSlider.getValue());
     root.setAttribute("bypass", bypassEnabled);
+    root.setAttribute("postSpectrum", engine.isSpectrumPost());
     root.setAttribute("preset", presetBox.getSelectedId());
     root.setAttribute("inputMode", currentMode == RoyalAudioEngine::InputMode::SystemAudio ? "system" : "mic");
 
@@ -432,20 +947,25 @@ void MainComponent::restoreSettings()
 
     auto xml = juce::parseXML(props->getValue("settingsXml"));
     if (!xml || !xml->hasTagName("ROYAL_AUDIO_SETTINGS"))
-    {
-        switchInputMode(RoyalAudioEngine::InputMode::SystemAudio);
         return;
-    }
 
     restoring = true;
-    masterGain.setValue(xml->getDoubleAttribute("masterGain", -6.0), juce::dontSendNotification);
-    inputGain.setValue(xml->getDoubleAttribute("inputGain", 0.0), juce::dontSendNotification);
+
+    masterGain.setValue(juce::jlimit(-24.0, 12.0, xml->getDoubleAttribute("masterGain", -6.0)), juce::dontSendNotification);
+    inputGain.setValue(juce::jlimit(-12.0, 12.0, xml->getDoubleAttribute("inputGain", 0.0)), juce::dontSendNotification);
+    hpfSlider.setValue(juce::jlimit(20.0, 200.0, xml->getDoubleAttribute("hpfHz", 20.0)), juce::dontSendNotification);
+    lpfSlider.setValue(juce::jlimit(4000.0, 20000.0, xml->getDoubleAttribute("lpfHz", 20000.0)), juce::dontSendNotification);
+
     engine.setMasterGain(static_cast<float>(masterGain.getValue()));
     engine.setInputGain(static_cast<float>(inputGain.getValue()));
+    engine.setHighPassHz(static_cast<float>(hpfSlider.getValue()));
+    engine.setLowPassHz(static_cast<float>(lpfSlider.getValue()));
 
     bypassEnabled = xml->getBoolAttribute("bypass", false);
     engine.setBypass(bypassEnabled);
     bypassButton.setButtonText(bypassEnabled ? "BYPASS: ON" : "BYPASS: OFF");
+
+    engine.setSpectrumPost(xml->getBoolAttribute("postSpectrum", false));
 
     const auto modeAttr = xml->getStringAttribute("inputMode", "system");
     currentMode = (modeAttr == "mic")
@@ -468,7 +988,171 @@ void MainComponent::restoreSettings()
         switchInputMode(currentMode);
     }
 
-    presetBox.setSelectedId(xml->getIntAttribute("preset", 1), juce::dontSendNotification);
+    if (auto* eq = xml->getChildByName("EQ"))
+    {
+        for (auto* band = eq->getFirstChildElement(); band != nullptr; band = band->getNextElement())
+        {
+            const int i = band->getIntAttribute("index", -1);
+            if (i >= 0 && i < RoyalAudioEngine::bandCount)
+            {
+                const double v = juce::jlimit(-12.0, 12.0, band->getDoubleAttribute("gain", 0.0));
+                bands[static_cast<size_t>(i)].setValue(v, juce::dontSendNotification);
+                engine.setBandGain(i, static_cast<float>(v));
+            }
+        }
+    }
+
+    if (auto* fx = xml->getChildByName("EFFECTS"))
+    {
+        for (auto* effect = fx->getFirstChildElement(); effect != nullptr; effect = effect->getNextElement())
+        {
+            const int i = effect->getIntAttribute("index", -1);
+            if (i >= 0 && i < effectCount)
+            {
+                const double v = juce::jlimit(ranges[i][0], ranges[i][1], effect->getDoubleAttribute("value", defaults[i]));
+                effectSliders[static_cast<size_t>(i)].setValue(v, juce::dontSendNotification);
+                engine.setParameter(static_cast<RoyalAudioEngine::Parameter>(i), static_cast<float>(v));
+            }
+        }
+    }
+
+    const int savedPreset = xml->getIntAttribute("preset", 1);
+    if (presetBox.indexOfItemId(savedPreset) >= 0)
+        presetBox.setSelectedId(savedPreset, juce::dontSendNotification);
+    else
+        presetBox.setSelectedId(1, juce::dontSendNotification);
+    delPresetButton.setEnabled(presetBox.getSelectedId() >= userPresetIdBase);
+
+    restoring = false;
+}
+
+void MainComponent::savePresetFile()
+{
+    saveSettings();
+    const auto folder = getPresetFolder();
+
+    presetChooser = std::make_unique<juce::FileChooser>(
+        "Save ROYAL AUDIO preset", folder.getChildFile("My Preset.rapreset"), "*.rapreset");
+
+    presetChooser->launchAsync(
+        juce::FileBrowserComponent::saveMode
+            | juce::FileBrowserComponent::canSelectFiles
+            | juce::FileBrowserComponent::warnAboutOverwriting,
+        [this](const juce::FileChooser& chooser)
+        {
+            const auto selected = chooser.getResult();
+            if (selected == juce::File {})
+            {
+                showStatusNotice("PRESET SAVE CANCELLED", false, 50);
+                presetChooser.reset();
+                return;
+            }
+
+            auto target = selected;
+            if (target.getFileExtension().isEmpty())
+                target = target.withFileExtension(".rapreset");
+
+            juce::XmlElement root("ROYAL_AUDIO_SETTINGS");
+            root.setAttribute("version", 4);
+            root.setAttribute("masterGain", masterGain.getValue());
+            root.setAttribute("inputGain", inputGain.getValue());
+            root.setAttribute("hpfHz", hpfSlider.getValue());
+            root.setAttribute("lpfHz", lpfSlider.getValue());
+            root.setAttribute("bypass", bypassEnabled);
+            root.setAttribute("preset", presetBox.getSelectedId());
+
+            auto* eq = new juce::XmlElement("EQ");
+            root.addChildElement(eq);
+            for (int i = 0; i < RoyalAudioEngine::bandCount; ++i)
+            {
+                auto* band = new juce::XmlElement("BAND");
+                band->setAttribute("index", i);
+                band->setAttribute("gain", bands[static_cast<size_t>(i)].getValue());
+                eq->addChildElement(band);
+            }
+
+            auto* fx = new juce::XmlElement("EFFECTS");
+            root.addChildElement(fx);
+            for (int i = 0; i < effectCount; ++i)
+            {
+                auto* effect = new juce::XmlElement("EFFECT");
+                effect->setAttribute("index", i);
+                effect->setAttribute("value", effectSliders[static_cast<size_t>(i)].getValue());
+                fx->addChildElement(effect);
+            }
+
+            if (!target.replaceWithText(root.toString()))
+            {
+                showStatusNotice("PRESET SAVE FAILED: CANNOT WRITE FILE", true, 80);
+            }
+            else
+            {
+                refreshPresetDropdown();
+                for (size_t i = 0; i < userPresetFiles.size(); ++i)
+                {
+                    if (userPresetFiles[i] == target)
+                    {
+                        presetBox.setSelectedId(userPresetIdBase + static_cast<int>(i), juce::dontSendNotification);
+                        delPresetButton.setEnabled(true);
+                        break;
+                    }
+                }
+                showStatusNotice("PRESET SAVED: " + target.getFileName(), false, 80);
+            }
+
+            presetChooser.reset();
+        });
+}
+
+void MainComponent::loadPresetFile()
+{
+    const auto folder = getPresetFolder();
+    presetChooser = std::make_unique<juce::FileChooser>(
+        "Load ROYAL AUDIO preset", folder, "*.rapreset");
+
+    presetChooser->launchAsync(
+        juce::FileBrowserComponent::openMode
+            | juce::FileBrowserComponent::canSelectFiles,
+        [this](const juce::FileChooser& chooser)
+        {
+            const auto file = chooser.getResult();
+            if (file == juce::File {})
+                showStatusNotice("PRESET LOAD CANCELLED", false, 50);
+            else
+                loadPresetFromFile(file, true);
+            presetChooser.reset();
+        });
+}
+
+void MainComponent::loadPresetFromFile(const juce::File& file, bool updateDropdown)
+{
+    auto xml = juce::parseXML(file.loadFileAsString());
+    if (!xml || !xml->hasTagName("ROYAL_AUDIO_SETTINGS"))
+    {
+        showStatusNotice("PRESET LOAD FAILED: INVALID FILE", true, 80);
+        return;
+    }
+
+    pushUndo();
+    restoring = true;
+
+    const double loadedMaster = juce::jlimit(-24.0, 12.0, xml->getDoubleAttribute("masterGain", masterGain.getValue()));
+    const double loadedInput  = juce::jlimit(-12.0, 12.0, xml->getDoubleAttribute("inputGain", inputGain.getValue()));
+    const double loadedHpf    = juce::jlimit(20.0, 200.0, xml->getDoubleAttribute("hpfHz", 20.0));
+    const double loadedLpf    = juce::jlimit(4000.0, 20000.0, xml->getDoubleAttribute("lpfHz", 20000.0));
+
+    masterGain.setValue(loadedMaster, juce::dontSendNotification);
+    inputGain.setValue(loadedInput, juce::dontSendNotification);
+    hpfSlider.setValue(loadedHpf, juce::dontSendNotification);
+    lpfSlider.setValue(loadedLpf, juce::dontSendNotification);
+    engine.setMasterGain(static_cast<float>(loadedMaster));
+    engine.setInputGain(static_cast<float>(loadedInput));
+    engine.setHighPassHz(static_cast<float>(loadedHpf));
+    engine.setLowPassHz(static_cast<float>(loadedLpf));
+
+    bypassEnabled = xml->getBoolAttribute("bypass", false);
+    engine.setBypass(bypassEnabled);
+    bypassButton.setButtonText(bypassEnabled ? "BYPASS: ON" : "BYPASS: OFF");
 
     if (auto* eq = xml->getChildByName("EQ"))
     {
@@ -499,160 +1183,158 @@ void MainComponent::restoreSettings()
     }
 
     restoring = false;
-}
 
-void MainComponent::showStatusNotice(const juce::String& message, bool isError, int displayTicks)
-{
-    statusNotice = message;
-    statusIsError = isError;
-    statusNoticeTicks = displayTicks;
-    updateStatusLabel();
-}
+    if (updateDropdown)
+    {
+        refreshPresetDropdown();
+        for (size_t i = 0; i < userPresetFiles.size(); ++i)
+        {
+            if (userPresetFiles[i] == file)
+            {
+                presetBox.setSelectedId(userPresetIdBase + static_cast<int>(i), juce::dontSendNotification);
+                delPresetButton.setEnabled(true);
+                break;
+            }
+        }
+    }
 
-void MainComponent::savePresetFile()
-{
+    updateEqCurve();
     saveSettings();
-
-    const auto folder = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
-                            .getChildFile("ROYAL_AUDIO_PRESETS");
-    folder.createDirectory();
-
-    presetChooser = std::make_unique<juce::FileChooser>(
-        "Save ROYAL AUDIO preset", folder.getChildFile("My Preset.rapreset"), "*.rapreset");
-
-    presetChooser->launchAsync(
-        juce::FileBrowserComponent::saveMode
-            | juce::FileBrowserComponent::canSelectFiles
-            | juce::FileBrowserComponent::warnAboutOverwriting,
-        [this](const juce::FileChooser& chooser)
-        {
-            const auto selected = chooser.getResult();
-            if (selected == juce::File {})
-            {
-                showStatusNotice("PRESET SAVE CANCELLED", false, 50);
-                presetChooser.reset();
-                return;
-            }
-
-            auto target = selected;
-            if (target.getFileExtension().isEmpty())
-                target = target.withFileExtension(".rapreset");
-
-            juce::XmlElement root("ROYAL_AUDIO_SETTINGS");
-            root.setAttribute("version", 3);
-            root.setAttribute("masterGain", masterGain.getValue());
-            root.setAttribute("inputGain", inputGain.getValue());
-            root.setAttribute("bypass", bypassEnabled);
-            root.setAttribute("preset", presetBox.getSelectedId());
-
-            auto* eq = new juce::XmlElement("EQ");
-            root.addChildElement(eq);
-            for (int i = 0; i < RoyalAudioEngine::bandCount; ++i)
-            {
-                auto* band = new juce::XmlElement("BAND");
-                band->setAttribute("index", i);
-                band->setAttribute("gain", bands[static_cast<size_t>(i)].getValue());
-                eq->addChildElement(band);
-            }
-
-            auto* fx = new juce::XmlElement("EFFECTS");
-            root.addChildElement(fx);
-            for (int i = 0; i < effectCount; ++i)
-            {
-                auto* effect = new juce::XmlElement("EFFECT");
-                effect->setAttribute("index", i);
-                effect->setAttribute("value", effectSliders[static_cast<size_t>(i)].getValue());
-                fx->addChildElement(effect);
-            }
-
-            if (!target.replaceWithText(root.toString()))
-                showStatusNotice("PRESET SAVE FAILED: CANNOT WRITE FILE", true, 80);
-            else
-                showStatusNotice("PRESET SAVED: " + target.getFileName(), false, 80);
-
-            presetChooser.reset();
-        });
+    showStatusNotice("PRESET LOADED: " + file.getFileName(), false, 80);
 }
 
-void MainComponent::loadPresetFile()
+void MainComponent::showRemoteQrDialog()
 {
-    const auto folder = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
-                            .getChildFile("ROYAL_AUDIO_PRESETS");
-    folder.createDirectory();
+    if (remoteServer == nullptr)
+        return;
 
-    presetChooser = std::make_unique<juce::FileChooser>(
-        "Load ROYAL AUDIO preset", folder, "*.rapreset");
-
-    presetChooser->launchAsync(
-        juce::FileBrowserComponent::openMode
-            | juce::FileBrowserComponent::canSelectFiles,
-        [this](const juce::FileChooser& chooser)
+    if (!remoteServer->isRunning())
+    {
+        if (!remoteServer->startServer())
         {
-            const auto file = chooser.getResult();
-            if (file == juce::File {})
-            {
-                showStatusNotice("PRESET LOAD CANCELLED", false, 50);
-                presetChooser.reset();
-                return;
-            }
+            showStatusNotice("REMOTE SERVER FAILED: PORT 8080-8090 UNAVAILABLE", true, 100);
+            return;
+        }
+        showStatusNotice("REMOTE READY: " + remoteServer->getUrl(), false, 100);
+    }
 
-            auto xml = juce::parseXML(file.loadFileAsString());
-            if (!xml || !xml->hasTagName("ROYAL_AUDIO_SETTINGS"))
-            {
-                showStatusNotice("PRESET LOAD FAILED: INVALID PRESET FILE", true, 80);
-                presetChooser.reset();
-                return;
-            }
+    juce::DialogWindow::LaunchOptions o;
+    o.content.setOwned(new RemoteQrPopup(remoteServer->getUrl()));
+    o.dialogTitle = "ROYAL AUDIO MOBILE REMOTE";
+    o.dialogBackgroundColour = juce::Colour(0xff111827);
+    o.escapeKeyTriggersCloseButton = true;
+    o.useNativeTitleBar = true;
+    o.resizable = false;
+    o.launchAsync();
+}
 
-            // Apply only sound parameters so active audio device and buffer stay untouched.
-            restoring = true;
+juce::String MainComponent::buildRemoteStateJson() const
+{
+    auto obj = std::make_unique<juce::DynamicObject>();
+    obj->setProperty("mode", currentMode == RoyalAudioEngine::InputMode::SystemAudio ? "sys" : "mic");
+    obj->setProperty("master", masterGain.getValue());
+    obj->setProperty("input", inputGain.getValue());
+    obj->setProperty("hpf", hpfSlider.getValue());
+    obj->setProperty("lpf", lpfSlider.getValue());
+    obj->setProperty("bypass", bypassEnabled);
+    obj->setProperty("preset", presetBox.getSelectedId());
+    obj->setProperty("status", status.getText());
 
-            const double loadedMaster = juce::jlimit(-24.0, 12.0, xml->getDoubleAttribute("masterGain", masterGain.getValue()));
-            const double loadedInput  = juce::jlimit(-12.0, 12.0, xml->getDoubleAttribute("inputGain", inputGain.getValue()));
-            masterGain.setValue(loadedMaster, juce::dontSendNotification);
-            inputGain.setValue(loadedInput, juce::dontSendNotification);
-            engine.setMasterGain(static_cast<float>(loadedMaster));
-            engine.setInputGain(static_cast<float>(loadedInput));
+    juce::Array<juce::var> fxArr;
+    for (int i = 0; i < effectCount; ++i)
+        fxArr.add(effectSliders[static_cast<size_t>(i)].getValue());
+    obj->setProperty("fx", fxArr);
 
-            bypassEnabled = xml->getBoolAttribute("bypass", false);
-            engine.setBypass(bypassEnabled);
-            bypassButton.setButtonText(bypassEnabled ? "BYPASS: ON" : "BYPASS: OFF");
+    juce::Array<juce::var> bandArr;
+    for (int i = 0; i < RoyalAudioEngine::bandCount; ++i)
+        bandArr.add(bands[static_cast<size_t>(i)].getValue());
+    obj->setProperty("bands", bandArr);
 
-            presetBox.setSelectedId(xml->getIntAttribute("preset", 1), juce::dontSendNotification);
+    return juce::JSON::toString(juce::var(obj.release()), true);
+}
 
-            if (auto* eq = xml->getChildByName("EQ"))
-            {
-                for (auto* band = eq->getFirstChildElement(); band != nullptr; band = band->getNextElement())
-                {
-                    const int i = band->getIntAttribute("index", -1);
-                    if (i >= 0 && i < RoyalAudioEngine::bandCount)
-                    {
-                        const double v = juce::jlimit(-12.0, 12.0, band->getDoubleAttribute("gain", 0.0));
-                        bands[static_cast<size_t>(i)].setValue(v, juce::dontSendNotification);
-                        engine.setBandGain(i, static_cast<float>(v));
-                    }
-                }
-            }
-
-            if (auto* fx = xml->getChildByName("EFFECTS"))
-            {
-                for (auto* effect = fx->getFirstChildElement(); effect != nullptr; effect = effect->getNextElement())
-                {
-                    const int i = effect->getIntAttribute("index", -1);
-                    if (i >= 0 && i < effectCount)
-                    {
-                        const double v = juce::jlimit(ranges[i][0], ranges[i][1], effect->getDoubleAttribute("value", defaults[i]));
-                        effectSliders[static_cast<size_t>(i)].setValue(v, juce::dontSendNotification);
-                        engine.setParameter(static_cast<RoyalAudioEngine::Parameter>(i), static_cast<float>(v));
-                    }
-                }
-            }
-
-            restoring = false;
-            saveSettings();
-            showStatusNotice("PRESET LOADED: " + file.getFileName(), false, 80);
-            presetChooser.reset();
-        });
+void MainComponent::handleRemoteCommand(const juce::String& key, const juce::String& value)
+{
+    if (key == "mode")
+    {
+        if (value == "mic")
+            switchInputMode(RoyalAudioEngine::InputMode::MicLineInput);
+        else
+            switchInputMode(RoyalAudioEngine::InputMode::SystemAudio);
+        return;
+    }
+    if (key == "master")
+    {
+        masterGain.setValue(juce::jlimit(-24.0, 12.0, value.getDoubleValue()), juce::sendNotificationSync);
+        return;
+    }
+    if (key == "input")
+    {
+        inputGain.setValue(juce::jlimit(-12.0, 12.0, value.getDoubleValue()), juce::sendNotificationSync);
+        return;
+    }
+    if (key == "hpf")
+    {
+        hpfSlider.setValue(juce::jlimit(20.0, 200.0, value.getDoubleValue()), juce::sendNotificationSync);
+        return;
+    }
+    if (key == "lpf")
+    {
+        lpfSlider.setValue(juce::jlimit(4000.0, 20000.0, value.getDoubleValue()), juce::sendNotificationSync);
+        return;
+    }
+    if (key == "bypass")
+    {
+        bypassEnabled = (value == "1" || value == "true");
+        engine.setBypass(bypassEnabled);
+        bypassButton.setButtonText(bypassEnabled ? "BYPASS: ON" : "BYPASS: OFF");
+        saveSettings();
+        return;
+    }
+    if (key == "flat")
+    {
+        buttonClicked(&flatButton);
+        return;
+    }
+    if (key == "save")
+    {
+        saveSettings();
+        showStatusNotice("SETTINGS SAVED FROM MOBILE REMOTE", false, 60);
+        return;
+    }
+    if (key == "preset")
+    {
+        applyPreset(juce::jlimit(1, 9, value.getIntValue()));
+        return;
+    }
+    if (key == "ab")
+    {
+        toggleAbSlot();
+        return;
+    }
+    if (key == "undo")
+    {
+        performUndo();
+        return;
+    }
+    if (key.startsWith("fx"))
+    {
+        const int idx = key.substring(2).getIntValue();
+        if (idx >= 0 && idx < effectCount)
+            effectSliders[static_cast<size_t>(idx)].setValue(
+                juce::jlimit(ranges[idx][0], ranges[idx][1], value.getDoubleValue()),
+                juce::sendNotificationSync);
+        return;
+    }
+    if (key.startsWith("band"))
+    {
+        const int idx = key.substring(4).getIntValue();
+        if (idx >= 0 && idx < RoyalAudioEngine::bandCount)
+            bands[static_cast<size_t>(idx)].setValue(
+                juce::jlimit(-12.0, 12.0, value.getDoubleValue()),
+                juce::sendNotificationSync);
+        return;
+    }
 }
 
 void MainComponent::paint(juce::Graphics& g)
@@ -668,66 +1350,193 @@ void MainComponent::paint(juce::Graphics& g)
     };
 
     const float pw = static_cast<float>(getWidth() - 36);
-    panel(18.0f, 94.0f, pw, 455.0f);
-    panel(18.0f, 565.0f, pw, 185.0f);
+    panel(18.0f, 88.0f, pw, 458.0f);
+    panel(18.0f, 554.0f, pw, 186.0f);
 
-    const float x = 30.0f;
-    const float y = 786.0f;
-    const float w = static_cast<float>(getWidth() - 60);
-    const float h = static_cast<float>(juce::jmax(80, getHeight() - 806));
-    panel(x, y, w, h);
+    // Draw interactive combined EQ + HPF + LPF response curve behind EQ sliders
+    {
+        const float cx = 36.0f;
+        const float cy = 170.0f;
+        const float cw = static_cast<float>(getWidth() - 72);
+        const float ch = 310.0f;
+        const float midY = cy + ch * 0.5f;
 
-    const float bw = w / static_cast<float>(spectrumData.size());
-    const float ih = h - 20.0f;
-    g.setColour(juce::Colour(0xff38bdf8));
+        // Subtle gridlines (+6, 0, -6 dB)
+        g.setColour(juce::Colour(0x2894a3b8));
+        g.drawHorizontalLine(static_cast<int>(cy + ch * 0.25f), cx, cx + cw);
+        g.drawHorizontalLine(static_cast<int>(cy + ch * 0.75f), cx, cx + cw);
+        g.setColour(juce::Colour(0x55cbd5e1));
+        g.drawHorizontalLine(static_cast<int>(midY), cx, cx + cw);
 
+        juce::Path strokePath;
+        juce::Path fillPath;
+        const int nPts = static_cast<int>(eqCurveDb.size());
+        for (int i = 0; i < nPts; ++i)
+        {
+            const float px = cx + (static_cast<float>(i) / static_cast<float>(nPts - 1)) * cw;
+            const float normDb = juce::jlimit(-1.0f, 1.0f, eqCurveDb[static_cast<size_t>(i)] / 12.0f);
+            const float py = midY - normDb * (ch * 0.45f);
+            if (i == 0)
+            {
+                strokePath.startNewSubPath(px, py);
+                fillPath.startNewSubPath(px, midY);
+                fillPath.lineTo(px, py);
+            }
+            else
+            {
+                strokePath.lineTo(px, py);
+                fillPath.lineTo(px, py);
+            }
+        }
+        fillPath.lineTo(cx + cw, midY);
+        fillPath.closeSubPath();
+
+        g.setColour(juce::Colour(0x2638bdf8));
+        g.fillPath(fillPath);
+        g.setColour(juce::Colour(0xaa38bdf8));
+        g.strokePath(strokePath, juce::PathStrokeType(2.0f));
+    }
+
+    // Spectrum panel (left) + Output Meter L/R panel (right)
+    const int meterW = 230;
+    const int bottomY = 774;
+    const int bottomH = juce::jmax(100, getHeight() - bottomY - 16);
+    const int specW = getWidth() - 36 - meterW - 12;
+
+    panel(18.0f, static_cast<float>(bottomY), static_cast<float>(specW), static_cast<float>(bottomH));
+    panel(static_cast<float>(18 + specW + 12), static_cast<float>(bottomY),
+          static_cast<float>(meterW), static_cast<float>(bottomH));
+
+    // Draw Live Spectrum
+    const float sx = 28.0f;
+    const float sy = static_cast<float>(bottomY + 10);
+    const float sw = static_cast<float>(specW - 20);
+    const float sh = static_cast<float>(bottomH - 20);
+    const float bw = sw / static_cast<float>(spectrumData.size());
+    g.setColour(engine.isSpectrumPost() ? juce::Colour(0xff22d3ee) : juce::Colour(0xff38bdf8));
     for (size_t i = 0; i < spectrumData.size(); ++i)
     {
-        const float bh = juce::jlimit(0.0f, ih, spectrumData[i] * ih);
+        const float bh = juce::jlimit(0.0f, sh, spectrumData[i] * sh);
         if (bh > 0.5f)
-            g.fillRect(x + static_cast<float>(i) * bw, y + h - 10.0f - bh, juce::jmax(1.0f, bw - 0.5f), bh);
+            g.fillRect(sx + static_cast<float>(i) * bw, sy + sh - bh, juce::jmax(1.0f, bw - 0.5f), bh);
     }
+
+    // Draw Output Peak Meters (L / R) + Clip Indicators
+    const int mx = 18 + specW + 12;
+    meterPanelBounds = juce::Rectangle<int>(mx, bottomY, meterW, bottomH);
+
+    auto drawChannelMeter = [&](int x, const char* label, float valLin, float holdLin, bool clipped)
+    {
+        const int barW = 46;
+        const int clipH = 18;
+        const int barTop = bottomY + 34;
+        const int barH = juce::jmax(40, bottomH - 64);
+
+        // Clip indicator pill
+        g.setColour(clipped ? juce::Colour(0xffef4444) : juce::Colour(0xff1e293b));
+        g.fillRoundedRectangle(static_cast<float>(x), static_cast<float>(bottomY + 10),
+                               static_cast<float>(barW), static_cast<float>(clipH), 4.0f);
+        g.setColour(clipped ? juce::Colours::white : juce::Colour(0xff64748b));
+        g.setFont(juce::Font(juce::FontOptions(10.0f, juce::Font::bold)));
+        g.drawText("CLIP", x, bottomY + 10, barW, clipH, juce::Justification::centred);
+
+        // Background track
+        g.setColour(juce::Colour(0xff0f172a));
+        g.fillRoundedRectangle(static_cast<float>(x), static_cast<float>(barTop),
+                               static_cast<float>(barW), static_cast<float>(barH), 4.0f);
+
+        const float db = juce::Decibels::gainToDecibels(valLin, -60.0f);
+        const float norm = juce::jlimit(0.0f, 1.0f, (db + 60.0f) / 60.0f);
+        const float fillH = norm * static_cast<float>(barH);
+
+        juce::ColourGradient grad(juce::Colour(0xff22c55e), static_cast<float>(x), static_cast<float>(barTop + barH),
+                                  juce::Colour(0xffef4444), static_cast<float>(x), static_cast<float>(barTop), false);
+        grad.addColour(0.72, juce::Colour(0xffeab308));
+        g.setGradientFill(grad);
+        if (fillH > 1.0f)
+            g.fillRoundedRectangle(static_cast<float>(x + 3),
+                                   static_cast<float>(barTop + barH) - fillH,
+                                   static_cast<float>(barW - 6),
+                                   fillH, 2.0f);
+
+        // Peak hold line
+        const float hDb = juce::Decibels::gainToDecibels(holdLin, -60.0f);
+        const float hNorm = juce::jlimit(0.0f, 1.0f, (hDb + 60.0f) / 60.0f);
+        if (hNorm > 0.01f)
+        {
+            const float hy = static_cast<float>(barTop + barH) - hNorm * static_cast<float>(barH);
+            g.setColour(juce::Colours::white);
+            g.fillRect(static_cast<float>(x + 2), hy - 1.0f, static_cast<float>(barW - 4), 2.0f);
+        }
+
+        // dB readout + channel label
+        g.setColour(juce::Colour(0xffcbd5e1));
+        g.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::bold)));
+        const juce::String dbText = (db <= -59.5f) ? "-inf" : juce::String(db, 1);
+        g.drawText(juce::String(label) + " " + dbText, x - 12, barTop + barH + 5, barW + 24, 18,
+                   juce::Justification::centred);
+    };
+
+    drawChannelMeter(mx + 42, "L", meterL, meterHoldL, engine.isClippedL());
+    drawChannelMeter(mx + meterW - 42 - 46, "R", meterR, meterHoldR, engine.isClippedR());
 }
 
 void MainComponent::resized()
 {
-    title.setBounds(24, 12, 430, 48);
+    title.setBounds(20, 10, 390, 44);
 
-    int rx = getWidth() - 20;
-    bypassButton.setBounds(rx - 102, 20, 102, 36); rx -= 108;
-    flatButton.setBounds(rx - 92, 20, 92, 36);    rx -= 98;
-    loadButton.setBounds(rx - 104, 20, 104, 36);  rx -= 110;
-    saveButton.setBounds(rx - 104, 20, 104, 36);  rx -= 110;
-    presetBox.setBounds(rx - 142, 20, 142, 36);   rx -= 148;
-    deviceButton.setBounds(rx - 120, 20, 120, 36);
+    int rx = getWidth() - 18;
+    const int bh = 32;
+    const int by = 18;
+    bypassButton.setBounds(rx - 86, by, 86, bh);    rx -= 91;
+    flatButton.setBounds(rx - 52, by, 52, bh);      rx -= 57;
+    undoButton.setBounds(rx - 54, by, 54, bh);      rx -= 59;
+    copyAbButton.setBounds(rx - 44, by, 44, bh);    rx -= 49;
+    abButton.setBounds(rx - 52, by, 52, bh);        rx -= 57;
+    loadButton.setBounds(rx - 52, by, 52, bh);      rx -= 57;
+    saveButton.setBounds(rx - 52, by, 52, bh);      rx -= 57;
+    delPresetButton.setBounds(rx - 42, by, 42, bh); rx -= 47;
+    presetBox.setBounds(rx - 152, by, 152, bh);     rx -= 157;
+    trayButton.setBounds(rx - 50, by, 50, bh);      rx -= 55;
+    remoteButton.setBounds(rx - 82, by, 82, bh);    rx -= 87;
+    deviceButton.setBounds(rx - 104, by, 104, bh);
 
-    status.setBounds(25, 65, getWidth() - 50, 22);
+    status.setBounds(22, 60, getWidth() - 44, 22);
 
-    modeLabel.setBounds(28, 103, 52, 24);
-    systemAudioButton.setBounds(82, 100, 165, 30);
-    micLineButton.setBounds(255, 100, 125, 30);
+    // Top control strip: MODE + INPUT + MASTER + HPF + LPF
+    int lx = 26;
+    const int rowY = 96;
+    modeLabel.setBounds(lx, rowY + 3, 44, 22);      lx += 46;
+    systemAudioButton.setBounds(lx, rowY, 136, 28); lx += 142;
+    micLineButton.setBounds(lx, rowY, 102, 28);     lx += 116;
 
-    inputGainLabel.setBounds(410, 103, 86, 24);
-    inputGain.setBounds(498, 101, 240, 28);
+    inputGainLabel.setBounds(lx, rowY + 2, 46, 24); lx += 46;
+    inputGain.setBounds(lx, rowY + 1, 150, 26);     lx += 162;
 
-    masterLabel.setBounds(765, 103, 122, 24);
-    masterGain.setBounds(888, 101, 290, 28);
+    masterLabel.setBounds(lx, rowY + 2, 54, 24);    lx += 54;
+    masterGain.setBounds(lx, rowY + 1, 180, 26);    lx += 192;
 
-    eqTitle.setBounds(28, 140, 620, 24);
+    hpfLabel.setBounds(lx, rowY + 2, 32, 24);       lx += 32;
+    hpfSlider.setBounds(lx, rowY + 1, 155, 26);     lx += 167;
+
+    lpfLabel.setBounds(lx, rowY + 2, 30, 24);       lx += 30;
+    lpfSlider.setBounds(lx, rowY + 1, juce::jmax(130, getWidth() - 28 - lx), 26);
+
+    eqTitle.setBounds(28, 132, 720, 22);
 
     const int left = 24;
-    const int top = 166;
+    const int top = 160;
     const int total = getWidth() - 48;
     const int cell = total / RoyalAudioEngine::bandCount;
     for (int i = 0; i < RoyalAudioEngine::bandCount; ++i)
     {
         const int x = left + i * cell;
         const int w = juce::jmax(25, cell - 1);
-        bands[static_cast<size_t>(i)].setBounds(x, top, w, 340);
-        bandLabels[static_cast<size_t>(i)].setBounds(x, top + 342, w, 20);
+        bands[static_cast<size_t>(i)].setBounds(x, top, w, 344);
+        bandLabels[static_cast<size_t>(i)].setBounds(x, top + 346, w, 20);
     }
 
-    effectsTitle.setBounds(28, 570, getWidth() - 56, 22);
+    effectsTitle.setBounds(28, 560, getWidth() - 56, 22);
     const int cols = 3;
     const int cw = (getWidth() - 70) / cols;
     for (int i = 0; i < effectCount; ++i)
@@ -735,17 +1544,95 @@ void MainComponent::resized()
         const int row = i / cols;
         const int col = i % cols;
         const int x = 28 + col * cw;
-        const int y = 596 + row * 48;
+        const int y = 588 + row * 48;
         effectLabels[static_cast<size_t>(i)].setBounds(x, y, cw, 16);
         effectSliders[static_cast<size_t>(i)].setBounds(x, y + 15, cw - 12, 27);
     }
 
-    spectrumTitle.setBounds(28, 760, 300, 22);
+    const int meterW = 230;
+    const int specW = getWidth() - 36 - meterW - 12;
+    spectrumTitle.setBounds(24, 746, 120, 24);
+    preSpecButton.setBounds(146, 746, 52, 24);
+    postSpecButton.setBounds(202, 746, 56, 24);
+    meterTitle.setBounds(18 + specW + 14, 746, meterW, 24);
+}
+
+void MainComponent::mouseDown(const juce::MouseEvent& e)
+{
+    if (meterPanelBounds.contains(e.getPosition()))
+    {
+        engine.resetClipIndicators();
+        showStatusNotice("CLIP INDICATORS RESET", false, 35);
+    }
+}
+
+bool MainComponent::keyPressed(const juce::KeyPress& key)
+{
+    if (key == juce::KeyPress::spaceKey || key.getTextCharacter() == 'b' || key.getTextCharacter() == 'B')
+    {
+        buttonClicked(&bypassButton);
+        return true;
+    }
+    if (key == juce::KeyPress('z', juce::ModifierKeys::ctrlModifier, 0))
+    {
+        performUndo();
+        return true;
+    }
+    if (key == juce::KeyPress('s', juce::ModifierKeys::ctrlModifier, 0))
+    {
+        savePresetFile();
+        return true;
+    }
+    if (key == juce::KeyPress('o', juce::ModifierKeys::ctrlModifier, 0))
+    {
+        loadPresetFile();
+        return true;
+    }
+    if (key.getTextCharacter() == 'a' || key.getTextCharacter() == 'A')
+    {
+        toggleAbSlot();
+        return true;
+    }
+    if (key.getTextCharacter() == 'r' || key.getTextCharacter() == 'R')
+    {
+        showRemoteQrDialog();
+        return true;
+    }
+    return false;
 }
 
 void MainComponent::timerCallback()
 {
     engine.getSpectrum(spectrumData);
+
+    // Update smooth output peak meters (L/R)
+    float blkL = 0.0f;
+    float blkR = 0.0f;
+    engine.consumeOutputPeaks(blkL, blkR);
+
+    constexpr float decay = 0.84f;
+    meterL = juce::jmax(blkL, meterL * decay);
+    meterR = juce::jmax(blkR, meterR * decay);
+
+    if (meterL >= meterHoldL)
+    {
+        meterHoldL = meterL;
+        holdTicksL = 24;
+    }
+    else if (--holdTicksL <= 0)
+    {
+        meterHoldL *= 0.92f;
+    }
+
+    if (meterR >= meterHoldR)
+    {
+        meterHoldR = meterR;
+        holdTicksR = 24;
+    }
+    else if (--holdTicksR <= 0)
+    {
+        meterHoldR *= 0.92f;
+    }
 
     if (statusNoticeTicks > 0)
     {
@@ -762,7 +1649,7 @@ void MainComponent::timerCallback()
     }
     updateStatusLabel();
 
-    repaint(24, 782, getWidth() - 48, juce::jmax(80, getHeight() - 796));
+    repaint(14, 770, getWidth() - 28, juce::jmax(90, getHeight() - 780));
 }
 
 void MainComponent::sliderValueChanged(juce::Slider* s)
@@ -780,13 +1667,28 @@ void MainComponent::sliderValueChanged(juce::Slider* s)
         engine.setInputGain(static_cast<float>(s->getValue()));
         return;
     }
+    if (s == &hpfSlider)
+    {
+        engine.setHighPassHz(static_cast<float>(s->getValue()));
+        updateEqCurve();
+        return;
+    }
+    if (s == &lpfSlider)
+    {
+        engine.setLowPassHz(static_cast<float>(s->getValue()));
+        updateEqCurve();
+        return;
+    }
 
     presetBox.setSelectedId(1, juce::dontSendNotification);
+    delPresetButton.setEnabled(false);
+
     for (int i = 0; i < RoyalAudioEngine::bandCount; ++i)
     {
         if (s == &bands[static_cast<size_t>(i)])
         {
             engine.setBandGain(i, static_cast<float>(s->getValue()));
+            updateEqCurve();
             return;
         }
     }
@@ -809,32 +1711,54 @@ void MainComponent::sliderDragEnded(juce::Slider*)
 void MainComponent::buttonClicked(juce::Button* b)
 {
     if (b == &systemAudioButton)
-    {
         switchInputMode(RoyalAudioEngine::InputMode::SystemAudio);
-    }
     else if (b == &micLineButton)
-    {
         switchInputMode(RoyalAudioEngine::InputMode::MicLineInput);
-    }
     else if (b == &deviceButton)
-    {
         showAudioSettings();
-    }
+    else if (b == &remoteButton)
+        showRemoteQrDialog();
+    else if (b == &trayButton)
+        hideToTray();
+    else if (b == &delPresetButton)
+        deleteSelectedUserPreset();
     else if (b == &saveButton)
-    {
         savePresetFile();
-    }
     else if (b == &loadButton)
-    {
         loadPresetFile();
+    else if (b == &abButton)
+        toggleAbSlot();
+    else if (b == &copyAbButton)
+        copyAbSlot();
+    else if (b == &undoButton)
+        performUndo();
+    else if (b == &preSpecButton)
+    {
+        engine.setSpectrumPost(false);
+        updateSpectrumButtonStyles();
+        saveSettings();
+    }
+    else if (b == &postSpecButton)
+    {
+        engine.setSpectrumPost(true);
+        updateSpectrumButtonStyles();
+        saveSettings();
     }
     else if (b == &flatButton)
     {
+        pushUndo();
         engine.resetAllBands();
         for (auto& s : bands)
             s.setValue(0.0, juce::dontSendNotification);
+        hpfSlider.setValue(20.0, juce::dontSendNotification);
+        lpfSlider.setValue(20000.0, juce::dontSendNotification);
+        engine.setHighPassHz(20.0f);
+        engine.setLowPassHz(20000.0f);
         presetBox.setSelectedId(1, juce::dontSendNotification);
+        delPresetButton.setEnabled(false);
+        updateEqCurve();
         saveSettings();
+        showStatusNotice("EQ RESET TO FLAT (CTRL+Z TO UNDO)", false, 55);
     }
     else if (b == &bypassButton)
     {
