@@ -59,6 +59,19 @@ public:
     void setSpectrumPost(bool post) noexcept;
     bool isSpectrumPost() const noexcept;
 
+    void setAgcEnabled(bool enabled) noexcept;
+    bool isAgcEnabled() const noexcept;
+    void setAgcTargetDb(float db) noexcept;
+    float getAgcTargetDb() const noexcept;
+    void setAgcMaxBoostDb(float db) noexcept;
+    float getAgcMaxBoostDb() const noexcept;
+    float getAgcCurrentGainDb() const noexcept;
+
+    void setMultibandEnabled(bool enabled) noexcept;
+    bool isMultibandEnabled() const noexcept;
+    void setMultibandThreshDb(int band, float db) noexcept; // 0=Low, 1=Mid, 2=High
+    float getMultibandThreshDb(int band) const noexcept;
+
     void consumeOutputPeaks(float& outL, float& outR) noexcept;
     bool isClippedL() const noexcept;
     bool isClippedR() const noexcept;
@@ -92,6 +105,12 @@ private:
     std::atomic<float> lowPassHz { 20000.0f };
     std::atomic<bool> bypass { false };
     std::atomic<bool> postSpectrum { false };
+    std::atomic<bool> agcEnabled { false };
+    std::atomic<float> agcTargetDb { -14.0f };
+    std::atomic<float> agcMaxBoostDb { 6.0f };
+    std::atomic<float> agcCurrentGainDb { 0.0f };
+    std::atomic<bool> multibandEnabled { false };
+    std::array<std::atomic<float>, 3> multibandThreshDb {};
     std::atomic<float> limiterGainReductionDb { 0.0f };
     std::atomic<float> peakL { 0.0f };
     std::atomic<float> peakR { 0.0f };
@@ -104,6 +123,16 @@ private:
     std::array<std::array<juce::dsp::IIR::Filter<float>, bandCount>, 2> filters;
     std::array<juce::dsp::IIR::Filter<float>, 2> hpfFilters;
     std::array<juce::dsp::IIR::Filter<float>, 2> lpfFilters;
+
+    // 3-band Linkwitz-Riley 4th-order crossover filters (180 Hz / 3500 Hz)
+    std::array<std::array<juce::dsp::IIR::Filter<float>, 2>, 2> mbLowLp;   // [ch][stage]
+    std::array<std::array<juce::dsp::IIR::Filter<float>, 2>, 2> mbLowHp;   // [ch][stage]
+    std::array<std::array<juce::dsp::IIR::Filter<float>, 2>, 2> mbHighLp;  // [ch][stage]
+    std::array<std::array<juce::dsp::IIR::Filter<float>, 2>, 2> mbHighHp;  // [ch][stage]
+    std::array<float, 3> mbEnv { 0.0f, 0.0f, 0.0f };
+    std::array<float, 3> mbGain { 1.0f, 1.0f, 1.0f };
+    float agcRmsSq = 0.0f;
+    float agcGain = 1.0f;
 
     juce::Reverb reverb;
     juce::Reverb::Parameters reverbParameters;

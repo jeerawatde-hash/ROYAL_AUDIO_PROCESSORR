@@ -193,7 +193,7 @@ private:
 
 MainComponent::MainComponent()
 {
-    setSize(1380, 980);
+    setSize(1380, 1044);
     setWantsKeyboardFocus(true);
 
     juce::PropertiesFile::Options options;
@@ -220,7 +220,7 @@ MainComponent::MainComponent()
              &saveButton, &loadButton, &abButton, &copyAbButton, &undoButton,
              &flatButton, &bypassButton,
              &systemAudioButton, &micLineButton,
-             &preSpecButton, &postSpecButton })
+             &preSpecButton, &postSpecButton, &agcButton, &mbButton })
     {
         b->addListener(this);
         addAndMakeVisible(b);
@@ -289,6 +289,14 @@ MainComponent::MainComponent()
     engine.setInputGain(0.0f);
     engine.setHighPassHz(20.0f);
     engine.setLowPassHz(20000.0f);
+
+    setupTopSlider(agcTargetLabel, "TARGET", agcTargetSlider, -24.0, -6.0, 0.5, -14.0, " dB", 58);
+    setupTopSlider(agcBoostLabel, "MAX BOOST", agcBoostSlider, 0.0, 12.0, 0.5, 6.0, " dB", 56);
+    setupTopSlider(mbLowLabel, "LOW <180", mbLowSlider, -36.0, 0.0, 0.5, -18.0, " dB", 58);
+    setupTopSlider(mbMidLabel, "MID", mbMidSlider, -36.0, 0.0, 0.5, -18.0, " dB", 58);
+    setupTopSlider(mbHighLabel, "HIGH >3.5k", mbHighSlider, -36.0, 0.0, 0.5, -18.0, " dB", 58);
+    agcButton.setTooltip("Auto-Leveler (AGC) keeps quiet & loud YouTube songs balanced");
+    mbButton.setTooltip("3-Band Multiband Compressor balances Low/Mid/High independently");
 
     eqTitle.setText("31-BAND GRAPHIC EQUALIZER  |  +/-12 dB  |  ISO Q 4.318  |  COMBINED RESPONSE CURVE",
                     juce::dontSendNotification);
@@ -371,6 +379,7 @@ MainComponent::MainComponent()
     updateAbButtons();
     updateModeButtonStyles();
     updateSpectrumButtonStyles();
+    updateDynamicsButtonStyles();
     updateEqCurve();
     updateStatusLabel();
 
@@ -524,6 +533,18 @@ void MainComponent::updateSpectrumButtonStyles()
     postSpecButton.setColour(juce::TextButton::buttonColourId, isPost ? activeBg : idleBg);
 }
 
+void MainComponent::updateDynamicsButtonStyles()
+{
+    const bool agcOn = engine.isAgcEnabled();
+    const bool mbOn = engine.isMultibandEnabled();
+    agcButton.setButtonText(agcOn ? "AGC: ON" : "AGC: OFF");
+    mbButton.setButtonText(mbOn ? "3-BAND: ON" : "3-BAND: OFF");
+    agcButton.setColour(juce::TextButton::buttonColourId,
+                        agcOn ? juce::Colour(0xff059669) : juce::Colour(0xff1e293b));
+    mbButton.setColour(juce::TextButton::buttonColourId,
+                       mbOn ? juce::Colour(0xff0284c7) : juce::Colour(0xff1e293b));
+}
+
 void MainComponent::updateAbButtons()
 {
     abButton.setButtonText(slotAActive ? "A/B: A" : "A/B: B");
@@ -571,6 +592,11 @@ void MainComponent::updateStatusLabel()
 
     juce::String text = "READY  |  " + modeStr + "  |  IN: " + inStr + "  ->  OUT: " + outStr
                         + "  |  " + juce::String(sr) + " Hz / " + juce::String(buf) + " smp";
+    if (engine.isAgcEnabled())
+    {
+        const float agcDb = engine.getAgcCurrentGainDb();
+        text += "  |  AGC: " + juce::String(agcDb >= 0.0f ? "+" : "") + juce::String(agcDb, 1) + " dB";
+    }
     if (grDb < -0.2f)
         text += "  |  LIMITER GR: " + juce::String(grDb, 1) + " dB";
 
@@ -643,6 +669,11 @@ MainComponent::Snapshot MainComponent::captureSnapshot() const
     s.hpfHz = hpfSlider.getValue();
     s.lpfHz = lpfSlider.getValue();
     s.bypass = bypassEnabled;
+    s.agcEnabled = engine.isAgcEnabled();
+    s.agcTargetDb = agcTargetSlider.getValue();
+    s.agcMaxBoostDb = agcBoostSlider.getValue();
+    s.multibandEnabled = engine.isMultibandEnabled();
+    s.mbThreshDb = { mbLowSlider.getValue(), mbMidSlider.getValue(), mbHighSlider.getValue() };
     s.presetId = presetBox.getSelectedId();
     for (int i = 0; i < RoyalAudioEngine::bandCount; ++i)
         s.bands[static_cast<size_t>(i)] = bands[static_cast<size_t>(i)].getValue();
@@ -673,9 +704,36 @@ void MainComponent::applySnapshot(const Snapshot& s, bool pushUndoFirst)
     engine.setHighPassHz(static_cast<float>(hpfSlider.getValue()));
     engine.setLowPassHz(static_cast<float>(lpfSlider.getValue()));
 
+    engine.setAgcEnabled(xml->getBoolAttribute("agcEnabled", false));
+    agcTargetSlider.setValue(juce::jlimit(-24.0, -6.0, xml->getDoubleAttribute("agcTargetDb", -14.0)), juce::dontSendNotification);
+    agcBoostSlider.setValue(juce::jlimit(0.0, 12.0, xml->getDoubleAttribute("agcMaxBoostDb", 6.0)), juce::dontSendNotification);
+    engine.setAgcTargetDb(static_cast<float>(agcTargetSlider.getValue()));
+    engine.setAgcMaxBoostDb(static_cast<float>(agcBoostSlider.getValue()));
+    engine.setMultibandEnabled(xml->getBoolAttribute("mbEnabled", false));
+    mbLowSlider.setValue(juce::jlimit(-36.0, 0.0, xml->getDoubleAttribute("mbLowDb", -18.0)), juce::dontSendNotification);
+    mbMidSlider.setValue(juce::jlimit(-36.0, 0.0, xml->getDoubleAttribute("mbMidDb", -18.0)), juce::dontSendNotification);
+    mbHighSlider.setValue(juce::jlimit(-36.0, 0.0, xml->getDoubleAttribute("mbHighDb", -18.0)), juce::dontSendNotification);
+    engine.setMultibandThreshDb(0, static_cast<float>(mbLowSlider.getValue()));
+    engine.setMultibandThreshDb(1, static_cast<float>(mbMidSlider.getValue()));
+    engine.setMultibandThreshDb(2, static_cast<float>(mbHighSlider.getValue()));
+    updateDynamicsButtonStyles();
+
     bypassEnabled = s.bypass;
     engine.setBypass(bypassEnabled);
     bypassButton.setButtonText(bypassEnabled ? "BYPASS: ON" : "BYPASS: OFF");
+    engine.setAgcEnabled(s.agcEnabled);
+    agcTargetSlider.setValue(juce::jlimit(-24.0, -6.0, s.agcTargetDb), juce::dontSendNotification);
+    agcBoostSlider.setValue(juce::jlimit(0.0, 12.0, s.agcMaxBoostDb), juce::dontSendNotification);
+    engine.setAgcTargetDb(static_cast<float>(agcTargetSlider.getValue()));
+    engine.setAgcMaxBoostDb(static_cast<float>(agcBoostSlider.getValue()));
+    engine.setMultibandEnabled(s.multibandEnabled);
+    mbLowSlider.setValue(juce::jlimit(-36.0, 0.0, s.mbThreshDb[0]), juce::dontSendNotification);
+    mbMidSlider.setValue(juce::jlimit(-36.0, 0.0, s.mbThreshDb[1]), juce::dontSendNotification);
+    mbHighSlider.setValue(juce::jlimit(-36.0, 0.0, s.mbThreshDb[2]), juce::dontSendNotification);
+    engine.setMultibandThreshDb(0, static_cast<float>(mbLowSlider.getValue()));
+    engine.setMultibandThreshDb(1, static_cast<float>(mbMidSlider.getValue()));
+    engine.setMultibandThreshDb(2, static_cast<float>(mbHighSlider.getValue()));
+    updateDynamicsButtonStyles();
 
     for (int i = 0; i < RoyalAudioEngine::bandCount; ++i)
     {
@@ -901,6 +959,13 @@ void MainComponent::saveSettings()
     root.setAttribute("inputGain", inputGain.getValue());
     root.setAttribute("hpfHz", hpfSlider.getValue());
     root.setAttribute("lpfHz", lpfSlider.getValue());
+    root.setAttribute("agcEnabled", engine.isAgcEnabled());
+    root.setAttribute("agcTargetDb", agcTargetSlider.getValue());
+    root.setAttribute("agcMaxBoostDb", agcBoostSlider.getValue());
+    root.setAttribute("mbEnabled", engine.isMultibandEnabled());
+    root.setAttribute("mbLowDb", mbLowSlider.getValue());
+    root.setAttribute("mbMidDb", mbMidSlider.getValue());
+    root.setAttribute("mbHighDb", mbHighSlider.getValue());
     root.setAttribute("bypass", bypassEnabled);
     root.setAttribute("postSpectrum", engine.isSpectrumPost());
     root.setAttribute("preset", presetBox.getSelectedId());
@@ -1058,6 +1123,13 @@ void MainComponent::savePresetFile()
             root.setAttribute("inputGain", inputGain.getValue());
             root.setAttribute("hpfHz", hpfSlider.getValue());
             root.setAttribute("lpfHz", lpfSlider.getValue());
+            root.setAttribute("agcEnabled", engine.isAgcEnabled());
+            root.setAttribute("agcTargetDb", agcTargetSlider.getValue());
+            root.setAttribute("agcMaxBoostDb", agcBoostSlider.getValue());
+            root.setAttribute("mbEnabled", engine.isMultibandEnabled());
+            root.setAttribute("mbLowDb", mbLowSlider.getValue());
+            root.setAttribute("mbMidDb", mbMidSlider.getValue());
+            root.setAttribute("mbHighDb", mbHighSlider.getValue());
             root.setAttribute("bypass", bypassEnabled);
             root.setAttribute("preset", presetBox.getSelectedId());
 
@@ -1149,6 +1221,20 @@ void MainComponent::loadPresetFromFile(const juce::File& file, bool updateDropdo
     engine.setInputGain(static_cast<float>(loadedInput));
     engine.setHighPassHz(static_cast<float>(loadedHpf));
     engine.setLowPassHz(static_cast<float>(loadedLpf));
+
+    engine.setAgcEnabled(xml->getBoolAttribute("agcEnabled", engine.isAgcEnabled()));
+    agcTargetSlider.setValue(juce::jlimit(-24.0, -6.0, xml->getDoubleAttribute("agcTargetDb", agcTargetSlider.getValue())), juce::dontSendNotification);
+    agcBoostSlider.setValue(juce::jlimit(0.0, 12.0, xml->getDoubleAttribute("agcMaxBoostDb", agcBoostSlider.getValue())), juce::dontSendNotification);
+    engine.setAgcTargetDb(static_cast<float>(agcTargetSlider.getValue()));
+    engine.setAgcMaxBoostDb(static_cast<float>(agcBoostSlider.getValue()));
+    engine.setMultibandEnabled(xml->getBoolAttribute("mbEnabled", engine.isMultibandEnabled()));
+    mbLowSlider.setValue(juce::jlimit(-36.0, 0.0, xml->getDoubleAttribute("mbLowDb", mbLowSlider.getValue())), juce::dontSendNotification);
+    mbMidSlider.setValue(juce::jlimit(-36.0, 0.0, xml->getDoubleAttribute("mbMidDb", mbMidSlider.getValue())), juce::dontSendNotification);
+    mbHighSlider.setValue(juce::jlimit(-36.0, 0.0, xml->getDoubleAttribute("mbHighDb", mbHighSlider.getValue())), juce::dontSendNotification);
+    engine.setMultibandThreshDb(0, static_cast<float>(mbLowSlider.getValue()));
+    engine.setMultibandThreshDb(1, static_cast<float>(mbMidSlider.getValue()));
+    engine.setMultibandThreshDb(2, static_cast<float>(mbHighSlider.getValue()));
+    updateDynamicsButtonStyles();
 
     bypassEnabled = xml->getBoolAttribute("bypass", false);
     engine.setBypass(bypassEnabled);
@@ -1312,6 +1398,20 @@ void MainComponent::handleRemoteCommand(const juce::String& key, const juce::Str
         toggleAbSlot();
         return;
     }
+    if (key == "agc")
+    {
+        engine.setAgcEnabled(value == "1" || value == "true");
+        updateDynamicsButtonStyles();
+        saveSettings();
+        return;
+    }
+    if (key == "mb")
+    {
+        engine.setMultibandEnabled(value == "1" || value == "true");
+        updateDynamicsButtonStyles();
+        saveSettings();
+        return;
+    }
     if (key == "undo")
     {
         performUndo();
@@ -1398,8 +1498,11 @@ void MainComponent::paint(juce::Graphics& g)
     }
 
     // Spectrum panel (left) + Output Meter L/R panel (right)
+    // Auto-Leveler (AGC) & 3-Band Multiband Compressor strip
+    panel(18.0f, 748.0f, pw, 50.0f);
+
     const int meterW = 230;
-    const int bottomY = 774;
+    const int bottomY = 838;
     const int bottomH = juce::jmax(100, getHeight() - bottomY - 16);
     const int specW = getWidth() - 36 - meterW - 12;
 
@@ -1549,12 +1652,29 @@ void MainComponent::resized()
         effectSliders[static_cast<size_t>(i)].setBounds(x, y + 15, cw - 12, 27);
     }
 
+    // Auto-Leveler (AGC) & 3-Band Multiband strip (y=748..798)
+    int dx = 28;
+    const int dy = 760;
+    agcButton.setBounds(dx, dy - 1, 82, 28);       dx += 90;
+    agcTargetLabel.setBounds(dx, dy + 1, 56, 24);  dx += 56;
+    agcTargetSlider.setBounds(dx, dy, 138, 26);    dx += 146;
+    agcBoostLabel.setBounds(dx, dy + 1, 76, 24);   dx += 76;
+    agcBoostSlider.setBounds(dx, dy, 132, 26);     dx += 150;
+
+    mbButton.setBounds(dx, dy - 1, 94, 28);        dx += 102;
+    mbLowLabel.setBounds(dx, dy + 1, 62, 24);      dx += 62;
+    mbLowSlider.setBounds(dx, dy, 148, 26);        dx += 156;
+    mbMidLabel.setBounds(dx, dy + 1, 30, 24);      dx += 30;
+    mbMidSlider.setBounds(dx, dy, 148, 26);        dx += 156;
+    mbHighLabel.setBounds(dx, dy + 1, 68, 24);     dx += 68;
+    mbHighSlider.setBounds(dx, dy, juce::jmax(115, getWidth() - 28 - dx), 26);
+
     const int meterW = 230;
     const int specW = getWidth() - 36 - meterW - 12;
-    spectrumTitle.setBounds(24, 746, 120, 24);
-    preSpecButton.setBounds(146, 746, 52, 24);
-    postSpecButton.setBounds(202, 746, 56, 24);
-    meterTitle.setBounds(18 + specW + 14, 746, meterW, 24);
+    spectrumTitle.setBounds(24, 810, 120, 24);
+    preSpecButton.setBounds(146, 810, 52, 24);
+    postSpecButton.setBounds(202, 810, 56, 24);
+    meterTitle.setBounds(18 + specW + 14, 810, meterW, 24);
 }
 
 void MainComponent::mouseDown(const juce::MouseEvent& e)
@@ -1649,7 +1769,7 @@ void MainComponent::timerCallback()
     }
     updateStatusLabel();
 
-    repaint(14, 770, getWidth() - 28, juce::jmax(90, getHeight() - 780));
+    repaint(14, 834, getWidth() - 28, juce::jmax(90, getHeight() - 844));
 }
 
 void MainComponent::sliderValueChanged(juce::Slider* s)
@@ -1677,6 +1797,31 @@ void MainComponent::sliderValueChanged(juce::Slider* s)
     {
         engine.setLowPassHz(static_cast<float>(s->getValue()));
         updateEqCurve();
+        return;
+    }
+    if (s == &agcTargetSlider)
+    {
+        engine.setAgcTargetDb(static_cast<float>(s->getValue()));
+        return;
+    }
+    if (s == &agcBoostSlider)
+    {
+        engine.setAgcMaxBoostDb(static_cast<float>(s->getValue()));
+        return;
+    }
+    if (s == &mbLowSlider)
+    {
+        engine.setMultibandThreshDb(0, static_cast<float>(s->getValue()));
+        return;
+    }
+    if (s == &mbMidSlider)
+    {
+        engine.setMultibandThreshDb(1, static_cast<float>(s->getValue()));
+        return;
+    }
+    if (s == &mbHighSlider)
+    {
+        engine.setMultibandThreshDb(2, static_cast<float>(s->getValue()));
         return;
     }
 
@@ -1737,6 +1882,20 @@ void MainComponent::buttonClicked(juce::Button* b)
         engine.setSpectrumPost(false);
         updateSpectrumButtonStyles();
         saveSettings();
+    }
+    else if (b == &agcButton)
+    {
+        engine.setAgcEnabled(!engine.isAgcEnabled());
+        updateDynamicsButtonStyles();
+        saveSettings();
+        showStatusNotice(engine.isAgcEnabled() ? "AUTO-LEVELER (AGC): ON" : "AUTO-LEVELER (AGC): OFF", false, 50);
+    }
+    else if (b == &mbButton)
+    {
+        engine.setMultibandEnabled(!engine.isMultibandEnabled());
+        updateDynamicsButtonStyles();
+        saveSettings();
+        showStatusNotice(engine.isMultibandEnabled() ? "3-BAND MULTIBAND COMP: ON" : "3-BAND MULTIBAND COMP: OFF", false, 50);
     }
     else if (b == &postSpecButton)
     {

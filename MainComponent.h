@@ -31,6 +31,11 @@ private:
         double hpfHz = 20.0;
         double lpfHz = 20000.0;
         bool bypass = false;
+        bool agcEnabled = false;
+        double agcTargetDb = -14.0;
+        double agcMaxBoostDb = 6.0;
+        bool multibandEnabled = false;
+        std::array<double, 3> mbThreshDb { -18.0, -18.0, -18.0 };
         int presetId = 1;
         std::array<double, RoyalAudioEngine::bandCount> bands {};
         std::array<double, effectCount> effects {};
@@ -64,6 +69,7 @@ private:
     void switchInputMode(RoyalAudioEngine::InputMode mode);
     void updateModeButtonStyles();
     void updateSpectrumButtonStyles();
+    void updateDynamicsButtonStyles();
     void updateStatusLabel();
     void showStatusNotice(const juce::String& message, bool isError = false, int displayTicks = 80);
 
@@ -105,6 +111,10 @@ private:
     juce::TextButton micLineButton { "MIC / LINE IN" };
     juce::TextButton preSpecButton { "PRE" };
     juce::TextButton postSpecButton { "POST" };
+    juce::TextButton agcButton { "AGC: OFF" };
+    juce::TextButton mbButton { "3-BAND: OFF" };
+    juce::Label agcTargetLabel, agcBoostLabel, mbLowLabel, mbMidLabel, mbHighLabel;
+    juce::Slider agcTargetSlider, agcBoostSlider, mbLowSlider, mbMidSlider, mbHighSlider;
 
     juce::Slider masterGain, inputGain, hpfSlider, lpfSlider;
     std::array<juce::Slider, RoyalAudioEngine::bandCount> bands;
