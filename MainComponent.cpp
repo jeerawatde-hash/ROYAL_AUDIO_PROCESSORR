@@ -621,6 +621,7 @@ void MainComponent::selectEditChannel(int ch)
     engine.setActiveEditChannel(activeChannel);
     loadChannelToUi(activeChannel);
     updateChannelTabStyles();
+    updateDynamicsButtonStyles();
     updateEqCurve();
 }
 
@@ -630,6 +631,8 @@ void MainComponent::loadChannelToUi(int ch)
 
     hpfSlider.setValue(engine.getChannelHighPassHz(ch), juce::dontSendNotification);
     lpfSlider.setValue(engine.getChannelLowPassHz(ch), juce::dontSendNotification);
+    agcTargetSlider.setValue(engine.getChannelAgcTargetDb(ch), juce::dontSendNotification);
+    agcBoostSlider.setValue(engine.getChannelAgcMaxBoostDb(ch), juce::dontSendNotification);
 
     for (int i = 0; i < RoyalAudioEngine::bandCount; ++i)
         bands[static_cast<size_t>(i)].setValue(engine.getChannelBandGain(ch, i), juce::dontSendNotification);
@@ -679,9 +682,10 @@ void MainComponent::updateSpectrumButtonStyles()
 
 void MainComponent::updateDynamicsButtonStyles()
 {
-    const bool agcOn = engine.isAgcEnabled();
+    static constexpr const char* kShortNames[channelCount] = { "YT", "MIC", "LINE" };
+    const bool agcOn = engine.isChannelAgcEnabled(activeChannel);
     const bool mbOn = engine.isMultibandEnabled();
-    agcButton.setButtonText(agcOn ? "AGC: ON" : "AGC: OFF");
+    agcButton.setButtonText(juce::String(kShortNames[activeChannel]) + (agcOn ? " AGC: ON" : " AGC: OFF"));
     mbButton.setButtonText(mbOn ? "3-BAND: ON" : "3-BAND: OFF");
     agcButton.setColour(juce::TextButton::buttonColourId, agcOn ? juce::Colour(0xff059669) : juce::Colour(0xff1e293b));
     mbButton.setColour(juce::TextButton::buttonColourId, mbOn ? juce::Colour(0xff0284c7) : juce::Colour(0xff1e293b));
@@ -739,10 +743,15 @@ void MainComponent::updateStatusLabel()
                         + "  |  OUT: " + outStr
                         + "  |  " + juce::String(sr) + " Hz / " + juce::String(buf) + " smp";
 
-    if (engine.isAgcEnabled())
+    static constexpr const char* kShortAgc[channelCount] = { "YT", "MIC", "LINE" };
+    for (int ch = 0; ch < channelCount; ++ch)
     {
-        const float agcDb = engine.getAgcCurrentGainDb();
-        text += "  |  AGC: " + juce::String(agcDb >= 0.0f ? "+" : "") + juce::String(agcDb, 1) + " dB";
+        if (engine.isChannelAgcEnabled(ch))
+        {
+            const float agcDb = engine.getChannelAgcCurrentGainDb(ch);
+            text += "  |  AGC[" + juce::String(kShortAgc[ch]) + "]: "
+                    + juce::String(agcDb >= 0.0f ? "+" : "") + juce::String(agcDb, 1) + " dB";
+        }
     }
     if (grDb < -0.2f)
         text += "  |  LIM: " + juce::String(grDb, 1) + " dB";
@@ -813,6 +822,9 @@ MainComponent::Snapshot MainComponent::captureSnapshot() const
     s.hpfHz = hpfSlider.getValue();
     s.lpfHz = lpfSlider.getValue();
     s.limiterDb = engine.getLimiterCeilingDb();
+    s.agcEnabled = engine.isChannelAgcEnabled(activeChannel);
+    s.agcTargetDb = agcTargetSlider.getValue();
+    s.agcMaxBoostDb = agcBoostSlider.getValue();
     for (int i = 0; i < RoyalAudioEngine::bandCount; ++i)
         s.bands[static_cast<size_t>(i)] = bands[static_cast<size_t>(i)].getValue();
     for (int i = 0; i < effectCount; ++i)
@@ -834,12 +846,16 @@ void MainComponent::applySnapshot(const Snapshot& s, bool pushUndoFirst)
     engine.setChannelHighPassHz(ch, static_cast<float>(s.hpfHz));
     engine.setChannelLowPassHz(ch, static_cast<float>(s.lpfHz));
     engine.setLimiterCeilingDb(static_cast<float>(s.limiterDb));
+    engine.setChannelAgcEnabled(ch, s.agcEnabled);
+    engine.setChannelAgcTargetDb(ch, static_cast<float>(s.agcTargetDb));
+    engine.setChannelAgcMaxBoostDb(ch, static_cast<float>(s.agcMaxBoostDb));
     for (int i = 0; i < RoyalAudioEngine::bandCount; ++i)
         engine.setChannelBandGain(ch, i, static_cast<float>(s.bands[static_cast<size_t>(i)]));
     for (int i = 0; i < effectCount; ++i)
         engine.setChannelParameter(ch, static_cast<RoyalAudioEngine::Parameter>(i),
                                    static_cast<float>(s.effects[static_cast<size_t>(i)]));
     loadChannelToUi(ch);
+    updateDynamicsButtonStyles();
     updateEqCurve();
     saveSettings();
 }
@@ -1007,6 +1023,9 @@ void MainComponent::saveSettings()
         cXml->setAttribute("muted", engine.isChannelMuted(ch));
         cXml->setAttribute("hpfHz", engine.getChannelHighPassHz(ch));
         cXml->setAttribute("lpfHz", engine.getChannelLowPassHz(ch));
+        cXml->setAttribute("agcEnabled", engine.isChannelAgcEnabled(ch));
+        cXml->setAttribute("agcTargetDb", engine.getChannelAgcTargetDb(ch));
+        cXml->setAttribute("agcMaxBoostDb", engine.getChannelAgcMaxBoostDb(ch));
 
         auto* eq = new juce::XmlElement("EQ");
         for (int b = 0; b < RoyalAudioEngine::bandCount; ++b)
@@ -1093,6 +1112,9 @@ void MainComponent::restoreSettings()
 
         engine.setChannelHighPassHz(ch, static_cast<float>(cXml->getDoubleAttribute("hpfHz", ch == 1 ? 80.0 : 20.0)));
         engine.setChannelLowPassHz(ch, static_cast<float>(cXml->getDoubleAttribute("lpfHz", 20000.0)));
+        engine.setChannelAgcEnabled(ch, cXml->getBoolAttribute("agcEnabled", xml->getBoolAttribute("agcEnabled", false)));
+        engine.setChannelAgcTargetDb(ch, static_cast<float>(juce::jlimit(-24.0, -6.0, cXml->getDoubleAttribute("agcTargetDb", xml->getDoubleAttribute("agcTargetDb", -14.0)))));
+        engine.setChannelAgcMaxBoostDb(ch, static_cast<float>(juce::jlimit(0.0, 12.0, cXml->getDoubleAttribute("agcMaxBoostDb", xml->getDoubleAttribute("agcMaxBoostDb", 6.0)))));
 
         if (auto* eq = cXml->getChildByName("EQ"))
             for (auto* b = eq->getFirstChildElement(); b != nullptr; b = b->getNextElement())
@@ -1473,11 +1495,11 @@ void MainComponent::resized()
     // AGC & 3-Band strip
     int dx = 26;
     const int dy = 556;
-    agcButton.setBounds(dx, dy, 80, 26);         dx += 88;
-    agcTargetLabel.setBounds(dx, dy + 2, 54, 22); dx += 54;
-    agcTargetSlider.setBounds(dx, dy + 1, 134, 24); dx += 142;
-    agcBoostLabel.setBounds(dx, dy + 2, 74, 22); dx += 74;
-    agcBoostSlider.setBounds(dx, dy + 1, 128, 24); dx += 146;
+    agcButton.setBounds(dx, dy, 96, 26);         dx += 104;
+    agcTargetLabel.setBounds(dx, dy + 2, 50, 22); dx += 50;
+    agcTargetSlider.setBounds(dx, dy + 1, 128, 24); dx += 136;
+    agcBoostLabel.setBounds(dx, dy + 2, 72, 22); dx += 72;
+    agcBoostSlider.setBounds(dx, dy + 1, 122, 24); dx += 138;
     mbButton.setBounds(dx, dy, 92, 26);          dx += 100;
     mbLowLabel.setBounds(dx, dy + 2, 60, 22);    dx += 60;
     mbLowSlider.setBounds(dx, dy + 1, 144, 24);  dx += 152;
@@ -1582,8 +1604,8 @@ void MainComponent::sliderValueChanged(juce::Slider* s)
 
     if (s == &masterGain)       { engine.setMasterGain(static_cast<float>(s->getValue())); return; }
     if (s == &outputVolSlider)  { engine.setOutputVolumeDb(static_cast<float>(s->getValue())); return; }
-    if (s == &agcTargetSlider)  { engine.setAgcTargetDb(static_cast<float>(s->getValue())); return; }
-    if (s == &agcBoostSlider)   { engine.setAgcMaxBoostDb(static_cast<float>(s->getValue())); return; }
+    if (s == &agcTargetSlider)  { engine.setChannelAgcTargetDb(activeChannel, static_cast<float>(s->getValue())); return; }
+    if (s == &agcBoostSlider)   { engine.setChannelAgcMaxBoostDb(activeChannel, static_cast<float>(s->getValue())); return; }
     if (s == &mbLowSlider)      { engine.setMultibandThreshDb(0, static_cast<float>(s->getValue())); return; }
     if (s == &mbMidSlider)      { engine.setMultibandThreshDb(1, static_cast<float>(s->getValue())); return; }
     if (s == &mbHighSlider)     { engine.setMultibandThreshDb(2, static_cast<float>(s->getValue())); return; }
@@ -1650,7 +1672,7 @@ void MainComponent::buttonClicked(juce::Button* b)
     else if (b == &postSpecButton)  { engine.setSpectrumPost(true);  updateSpectrumButtonStyles(); saveSettings(); }
     else if (b == &agcButton)
     {
-        engine.setAgcEnabled(!engine.isAgcEnabled());
+        engine.setChannelAgcEnabled(activeChannel, !engine.isChannelAgcEnabled(activeChannel));
         updateDynamicsButtonStyles();
         saveSettings();
     }

@@ -31,6 +31,9 @@ private:
         double hpfHz = 20.0;
         double lpfHz = 20000.0;
         double limiterDb = -1.0;
+        bool agcEnabled = false;
+        double agcTargetDb = -14.0;
+        double agcMaxBoostDb = 6.0;
         std::array<double, RoyalAudioEngine::bandCount> bands {};
         std::array<double, effectCount> effects {};
     };

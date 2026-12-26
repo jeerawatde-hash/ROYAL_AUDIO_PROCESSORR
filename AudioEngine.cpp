@@ -164,6 +164,9 @@ void RoyalAudioEngine::clearProcessingStateOnAudioThread() noexcept
         ch.exciterLow = { 0.0f, 0.0f };
         ch.reverb.reset();
         ch.peak.store(0.0f, std::memory_order_relaxed);
+        ch.agcRmsSq = 0.0f;
+        ch.agcGain = 1.0f;
+        ch.agcCurrentGainDb.store(0.0f, std::memory_order_relaxed);
     }
 
     for (int s = 0; s < 2; ++s)
@@ -179,9 +182,7 @@ void RoyalAudioEngine::clearProcessingStateOnAudioThread() noexcept
 
     mbEnv = { 0.0f, 0.0f, 0.0f };
     mbGain = { 1.0f, 1.0f, 1.0f };
-    agcRmsSq = 0.0f;
-    agcGain = 1.0f;
-    agcCurrentGainDb.store(0.0f, std::memory_order_relaxed);
+    // Per-channel AGC reset handled in channel loop above
     limiterGain = 1.0f;
     limiterGainReductionDb.store(0.0f, std::memory_order_relaxed);
     peakL.store(0.0f, std::memory_order_relaxed);
@@ -344,18 +345,48 @@ bool RoyalAudioEngine::isBypassed() const noexcept { return bypass.load(std::mem
 void RoyalAudioEngine::setSpectrumPost(bool post) noexcept { postSpectrum.store(post, std::memory_order_relaxed); }
 bool RoyalAudioEngine::isSpectrumPost() const noexcept { return postSpectrum.load(std::memory_order_relaxed); }
 
-void RoyalAudioEngine::setAgcEnabled(bool enabled) noexcept
+void RoyalAudioEngine::setChannelAgcEnabled(int ch, bool enabled) noexcept
 {
-    agcEnabled.store(enabled, std::memory_order_relaxed);
+    if (ch < 0 || ch >= channelCount) return;
+    auto& c = channels[static_cast<size_t>(ch)];
+    c.agcEnabled.store(enabled, std::memory_order_relaxed);
     if (!enabled)
-        agcCurrentGainDb.store(0.0f, std::memory_order_relaxed);
+        c.agcCurrentGainDb.store(0.0f, std::memory_order_relaxed);
 }
-bool RoyalAudioEngine::isAgcEnabled() const noexcept { return agcEnabled.load(std::memory_order_relaxed); }
-void RoyalAudioEngine::setAgcTargetDb(float db) noexcept { agcTargetDb.store(juce::jlimit(-24.0f, -6.0f, db), std::memory_order_relaxed); }
-float RoyalAudioEngine::getAgcTargetDb() const noexcept { return agcTargetDb.load(std::memory_order_relaxed); }
-void RoyalAudioEngine::setAgcMaxBoostDb(float db) noexcept { agcMaxBoostDb.store(juce::jlimit(0.0f, 12.0f, db), std::memory_order_relaxed); }
-float RoyalAudioEngine::getAgcMaxBoostDb() const noexcept { return agcMaxBoostDb.load(std::memory_order_relaxed); }
-float RoyalAudioEngine::getAgcCurrentGainDb() const noexcept { return agcCurrentGainDb.load(std::memory_order_relaxed); }
+bool RoyalAudioEngine::isChannelAgcEnabled(int ch) const noexcept
+{
+    return (ch >= 0 && ch < channelCount) ? channels[static_cast<size_t>(ch)].agcEnabled.load(std::memory_order_relaxed) : false;
+}
+void RoyalAudioEngine::setChannelAgcTargetDb(int ch, float db) noexcept
+{
+    if (ch >= 0 && ch < channelCount)
+        channels[static_cast<size_t>(ch)].agcTargetDb.store(juce::jlimit(-24.0f, -6.0f, db), std::memory_order_relaxed);
+}
+float RoyalAudioEngine::getChannelAgcTargetDb(int ch) const noexcept
+{
+    return (ch >= 0 && ch < channelCount) ? channels[static_cast<size_t>(ch)].agcTargetDb.load(std::memory_order_relaxed) : -14.0f;
+}
+void RoyalAudioEngine::setChannelAgcMaxBoostDb(int ch, float db) noexcept
+{
+    if (ch >= 0 && ch < channelCount)
+        channels[static_cast<size_t>(ch)].agcMaxBoostDb.store(juce::jlimit(0.0f, 12.0f, db), std::memory_order_relaxed);
+}
+float RoyalAudioEngine::getChannelAgcMaxBoostDb(int ch) const noexcept
+{
+    return (ch >= 0 && ch < channelCount) ? channels[static_cast<size_t>(ch)].agcMaxBoostDb.load(std::memory_order_relaxed) : 6.0f;
+}
+float RoyalAudioEngine::getChannelAgcCurrentGainDb(int ch) const noexcept
+{
+    return (ch >= 0 && ch < channelCount) ? channels[static_cast<size_t>(ch)].agcCurrentGainDb.load(std::memory_order_relaxed) : 0.0f;
+}
+
+void RoyalAudioEngine::setAgcEnabled(bool enabled) noexcept { setChannelAgcEnabled(activeEditChannel.load(std::memory_order_relaxed), enabled); }
+bool RoyalAudioEngine::isAgcEnabled() const noexcept { return isChannelAgcEnabled(activeEditChannel.load(std::memory_order_relaxed)); }
+void RoyalAudioEngine::setAgcTargetDb(float db) noexcept { setChannelAgcTargetDb(activeEditChannel.load(std::memory_order_relaxed), db); }
+float RoyalAudioEngine::getAgcTargetDb() const noexcept { return getChannelAgcTargetDb(activeEditChannel.load(std::memory_order_relaxed)); }
+void RoyalAudioEngine::setAgcMaxBoostDb(float db) noexcept { setChannelAgcMaxBoostDb(activeEditChannel.load(std::memory_order_relaxed), db); }
+float RoyalAudioEngine::getAgcMaxBoostDb() const noexcept { return getChannelAgcMaxBoostDb(activeEditChannel.load(std::memory_order_relaxed)); }
+float RoyalAudioEngine::getAgcCurrentGainDb() const noexcept { return getChannelAgcCurrentGainDb(activeEditChannel.load(std::memory_order_relaxed)); }
 
 void RoyalAudioEngine::setMultibandEnabled(bool enabled) noexcept { multibandEnabled.store(enabled, std::memory_order_relaxed); }
 bool RoyalAudioEngine::isMultibandEnabled() const noexcept { return multibandEnabled.load(std::memory_order_relaxed); }
@@ -676,8 +707,54 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
             }
         }
 
+        // Per-channel Auto-Leveler (AGC) so channels never pump each other
+        float postChPeak = 0.0f;
+        if (!bp && ch.agcEnabled.load(std::memory_order_relaxed))
+        {
+            const float targetRms = juce::Decibels::decibelsToGain(ch.agcTargetDb.load(std::memory_order_relaxed));
+            const float maxBoost = juce::Decibels::decibelsToGain(ch.agcMaxBoostDb.load(std::memory_order_relaxed));
+            const float minGain = juce::Decibels::decibelsToGain(-12.0f);
+            constexpr float silenceFloorSq = 1.58e-5f;
+
+            const float rmsCoeff = std::exp(-1.0f / (0.400f * sr));
+            const float gainDownCoeff = std::exp(-1.0f / (0.600f * sr));
+            const float gainUpCoeff = std::exp(-1.0f / (2.200f * sr));
+            const float idleRelaxCoeff = std::exp(-1.0f / (4.000f * sr));
+
+            for (int i = 0; i < safeN; ++i)
+            {
+                const float l = scratchL[static_cast<size_t>(i)];
+                const float r = scratchR[static_cast<size_t>(i)];
+                const float pwr = 0.5f * (l * l + r * r);
+                ch.agcRmsSq = rmsCoeff * ch.agcRmsSq + (1.0f - rmsCoeff) * pwr;
+
+                float desiredGain = 1.0f;
+                float coeff = idleRelaxCoeff;
+                if (ch.agcRmsSq > silenceFloorSq)
+                {
+                    const float rms = std::sqrt(ch.agcRmsSq);
+                    desiredGain = juce::jlimit(minGain, maxBoost, targetRms / juce::jmax(rms, 1.0e-6f));
+                    coeff = (desiredGain < ch.agcGain) ? gainDownCoeff : gainUpCoeff;
+                }
+
+                ch.agcGain = coeff * ch.agcGain + (1.0f - coeff) * desiredGain;
+                const float ol = l * ch.agcGain;
+                const float orr = r * ch.agcGain;
+                scratchL[static_cast<size_t>(i)] = ol;
+                scratchR[static_cast<size_t>(i)] = orr;
+                postChPeak = juce::jmax(postChPeak, std::abs(ol), std::abs(orr));
+            }
+            ch.agcCurrentGainDb.store(juce::Decibels::gainToDecibels(ch.agcGain, -24.0f), std::memory_order_relaxed);
+        }
+        else
+        {
+            ch.agcGain = 0.995f * ch.agcGain + 0.005f;
+            ch.agcCurrentGainDb.store(0.0f, std::memory_order_relaxed);
+            postChPeak = chPeak;
+        }
+
         const float prevChPeak = ch.peak.load(std::memory_order_relaxed);
-        const float scaledPeak = chPeak * chGain;
+        const float scaledPeak = postChPeak * chGain;
         if (scaledPeak > prevChPeak)
             ch.peak.store(scaledPeak, std::memory_order_relaxed);
 
@@ -687,49 +764,9 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
             juce::FloatVectorOperations::add(mixR, scratchR.data(), safeN);
     }
 
-    // 2. Master Bus: AGC -> 3-Band Multiband Comp -> Master Vol -> Output Vol -> Smooth Limiter
+    // 2. Master Bus: 3-Band Multiband Comp -> Master Vol -> Output Vol -> Smooth Limiter
     if (!bp)
     {
-        if (agcEnabled.load(std::memory_order_relaxed))
-        {
-            const float targetRms = juce::Decibels::decibelsToGain(agcTargetDb.load(std::memory_order_relaxed));
-            const float maxBoost = juce::Decibels::decibelsToGain(agcMaxBoostDb.load(std::memory_order_relaxed));
-            const float minGain = juce::Decibels::decibelsToGain(-12.0f);
-            constexpr float silenceFloorSq = 1.58e-5f;
-
-            const float rmsCoeff = std::exp(-1.0f / (0.400f * sr));
-            const float gainDownCoeff = std::exp(-1.0f / (0.600f * sr));
-            const float gainUpCoeff = std::exp(-1.0f / (2.200f * sr));
-            const float idleRelaxCoeff = std::exp(-1.0f / (4.000f * sr));
-
-            for (int i = 0; i < n; ++i)
-            {
-                const float l = mixL[i];
-                const float r = mixR[i];
-                const float pwr = 0.5f * (l * l + r * r);
-                agcRmsSq = rmsCoeff * agcRmsSq + (1.0f - rmsCoeff) * pwr;
-
-                float desiredGain = 1.0f;
-                float coeff = idleRelaxCoeff;
-                if (agcRmsSq > silenceFloorSq)
-                {
-                    const float rms = std::sqrt(agcRmsSq);
-                    desiredGain = juce::jlimit(minGain, maxBoost, targetRms / juce::jmax(rms, 1.0e-6f));
-                    coeff = (desiredGain < agcGain) ? gainDownCoeff : gainUpCoeff;
-                }
-
-                agcGain = coeff * agcGain + (1.0f - coeff) * desiredGain;
-                mixL[i] = l * agcGain;
-                if (mixR != mixL)
-                    mixR[i] = r * agcGain;
-            }
-            agcCurrentGainDb.store(juce::Decibels::gainToDecibels(agcGain, -24.0f), std::memory_order_relaxed);
-        }
-        else
-        {
-            agcGain = 0.995f * agcGain + 0.005f;
-            agcCurrentGainDb.store(0.0f, std::memory_order_relaxed);
-        }
 
         if (multibandEnabled.load(std::memory_order_relaxed))
         {

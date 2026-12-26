@@ -184,6 +184,14 @@ public:
     void setSpectrumPost(bool post) noexcept;
     bool isSpectrumPost() const noexcept;
 
+    void setChannelAgcEnabled(int ch, bool enabled) noexcept;
+    bool isChannelAgcEnabled(int ch) const noexcept;
+    void setChannelAgcTargetDb(int ch, float db) noexcept;
+    float getChannelAgcTargetDb(int ch) const noexcept;
+    void setChannelAgcMaxBoostDb(int ch, float db) noexcept;
+    float getChannelAgcMaxBoostDb(int ch) const noexcept;
+    float getChannelAgcCurrentGainDb(int ch) const noexcept;
+
     void setAgcEnabled(bool enabled) noexcept;
     bool isAgcEnabled() const noexcept;
     void setAgcTargetDb(float db) noexcept;
@@ -233,6 +241,13 @@ private:
         std::array<float, 2> gateEnv { 0.0f, 0.0f };
         std::array<float, 2> compEnv { 0.0f, 0.0f };
         std::array<float, 2> exciterLow { 0.0f, 0.0f };
+
+        std::atomic<bool> agcEnabled { false };
+        std::atomic<float> agcTargetDb { -14.0f };
+        std::atomic<float> agcMaxBoostDb { 6.0f };
+        std::atomic<float> agcCurrentGainDb { 0.0f };
+        float agcRmsSq = 0.0f;
+        float agcGain = 1.0f;
     };
 
     static constexpr int fftOrder = 10;
@@ -257,10 +272,7 @@ private:
     std::atomic<float> limiterCeilingDb { -1.0f };
     std::atomic<bool> bypass { false };
     std::atomic<bool> postSpectrum { true };
-    std::atomic<bool> agcEnabled { false };
-    std::atomic<float> agcTargetDb { -14.0f };
-    std::atomic<float> agcMaxBoostDb { 6.0f };
-    std::atomic<float> agcCurrentGainDb { 0.0f };
+    // Per-channel AGC lives inside ChannelDsp
     std::atomic<bool> multibandEnabled { false };
     std::array<std::atomic<float>, 3> multibandThreshDb {};
 
@@ -278,8 +290,7 @@ private:
     std::array<std::array<juce::dsp::IIR::Filter<float>, 2>, 2> mbHighHp;
     std::array<float, 3> mbEnv { 0.0f, 0.0f, 0.0f };
     std::array<float, 3> mbGain { 1.0f, 1.0f, 1.0f };
-    float agcRmsSq = 0.0f;
-    float agcGain = 1.0f;
+    // Per-channel AGC state lives inside ChannelDsp
     float limiterGain = 1.0f;
 
     double sampleRate = 48000.0;
