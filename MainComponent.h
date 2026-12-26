@@ -21,22 +21,16 @@ public:
 
 private:
     static constexpr int effectCount = 10;
-    static constexpr int builtinPresetCount = 9; // IDs 1..9 (1=CUSTOM, 2..9=built-in)
-    static constexpr int userPresetIdBase = 100; // IDs 100+ = .rapreset files on disk
+    static constexpr int channelCount = RoyalAudioEngine::channelCount;
+    static constexpr int builtinPresetCount = 9;
+    static constexpr int userPresetIdBase = 100;
 
     struct Snapshot
     {
-        double masterGain = -6.0;
-        double inputGain = 0.0;
+        int activeChannel = 0;
         double hpfHz = 20.0;
         double lpfHz = 20000.0;
-        bool bypass = false;
-        bool agcEnabled = false;
-        double agcTargetDb = -14.0;
-        double agcMaxBoostDb = 6.0;
-        bool multibandEnabled = false;
-        std::array<double, 3> mbThreshDb { -18.0, -18.0, -18.0 };
-        int presetId = 1;
+        double limiterDb = -1.0;
         std::array<double, RoyalAudioEngine::bandCount> bands {};
         std::array<double, effectCount> effects {};
     };
@@ -50,6 +44,15 @@ private:
     void showRemoteQrDialog();
     juce::String buildRemoteStateJson() const;
     void handleRemoteCommand(const juce::String& key, const juce::String& value);
+
+    // Mixer device management (all 3 channels simultaneously!)
+    void autoScanAndConnectDevices();
+    void populateChannelDeviceBox(int ch, const juce::StringArray& inputDevices, const juce::String& selectName);
+    void openInputDeviceForChannel(int ch, const juce::String& deviceName);
+    void selectEditChannel(int ch);
+    void loadChannelToUi(int ch);
+    void updateChannelTabStyles();
+    void updateMuteButtonStyle(int ch);
 
     void applyPreset(int presetId);
     void refreshPresetDropdown(int selectId = -1);
@@ -66,8 +69,6 @@ private:
     void copyAbSlot();
     void updateAbButtons();
 
-    void switchInputMode(RoyalAudioEngine::InputMode mode);
-    void updateModeButtonStyles();
     void updateSpectrumButtonStyles();
     void updateDynamicsButtonStyles();
     void updateStatusLabel();
@@ -82,19 +83,32 @@ private:
 
     static juce::File getPresetFolder();
     static bool isSystemAudioDeviceName(const juce::String& name);
+    static bool isUsbLineDeviceName(const juce::String& name);
     static juce::String formatFrequency(float hz);
 
+    // Primary output device manager + 3 independent input-only device managers
     juce::AudioDeviceManager deviceManager;
+    std::array<juce::AudioDeviceManager, channelCount> inputManagers;
+    std::array<juce::String, channelCount> assignedInputNames;
     RoyalAudioEngine engine;
     juce::ApplicationProperties appProperties;
     std::unique_ptr<juce::FileChooser> presetChooser;
     std::unique_ptr<RoyalRemoteServer> remoteServer;
     std::unique_ptr<juce::SystemTrayIconComponent> trayIcon;
 
-    juce::Label title, status, modeLabel, masterLabel, inputGainLabel, hpfLabel, lpfLabel;
-    juce::Label eqTitle, effectsTitle, spectrumTitle, meterTitle;
+    juce::Label title, status, eqTitle, effectsTitle, spectrumTitle, meterTitle;
+    juce::Label hpfLabel, lpfLabel, agcTargetLabel, agcBoostLabel, mbLowLabel, mbMidLabel, mbHighLabel;
+    juce::Label mixerTitle, outVolLabel, masterLabel;
 
-    juce::TextButton deviceButton { "AUDIO DEVICES" };
+    // Top empty-gap EQ page switcher buttons (YOUTUBE / MIC / LINE)
+    std::array<juce::TextButton, channelCount> eqTabButtons {
+        juce::TextButton { "EQ: YOUTUBE" },
+        juce::TextButton { "EQ: MIC" },
+        juce::TextButton { "EQ: LINE" }
+    };
+
+    // Right header controls
+    juce::TextButton deviceButton { "OUT DEV" };
     juce::TextButton remoteButton { "REMOTE QR" };
     juce::TextButton trayButton { "TRAY" };
     juce::ComboBox presetBox;
@@ -107,16 +121,27 @@ private:
     juce::TextButton flatButton { "FLAT" };
     juce::TextButton bypassButton { "BYPASS: OFF" };
 
-    juce::TextButton systemAudioButton { "YOUTUBE / SYSTEM" };
-    juce::TextButton micLineButton { "MIC / LINE IN" };
+    // Bottom Mixer strip controls (below spectrum)
+    juce::TextButton scanButton { "SCAN" };
+    std::array<juce::Label, channelCount> mixChLabels;
+    std::array<juce::ComboBox, channelCount> mixDeviceBoxes;
+    std::array<juce::TextButton, channelCount> mixMuteButtons {
+        juce::TextButton { "M" },
+        juce::TextButton { "M" },
+        juce::TextButton { "M" }
+    };
+    std::array<juce::Slider, channelCount> mixVolSliders;
+    std::array<float, channelCount> mixChMeters {};
+    juce::Slider outputVolSlider, masterGain;
+
+    // Spectrum / Dynamics / Filter controls
     juce::TextButton preSpecButton { "PRE" };
     juce::TextButton postSpecButton { "POST" };
     juce::TextButton agcButton { "AGC: OFF" };
     juce::TextButton mbButton { "3-BAND: OFF" };
-    juce::Label agcTargetLabel, agcBoostLabel, mbLowLabel, mbMidLabel, mbHighLabel;
+    juce::Slider hpfSlider, lpfSlider;
     juce::Slider agcTargetSlider, agcBoostSlider, mbLowSlider, mbMidSlider, mbHighSlider;
 
-    juce::Slider masterGain, inputGain, hpfSlider, lpfSlider;
     std::array<juce::Slider, RoyalAudioEngine::bandCount> bands;
     std::array<juce::Label, RoyalAudioEngine::bandCount> bandLabels;
     std::array<juce::Slider, effectCount> effectSliders;
@@ -130,15 +155,12 @@ private:
     bool slotAActive = true;
     bool hasUndo = false;
 
-    float meterL = 0.0f;
-    float meterR = 0.0f;
-    float meterHoldL = 0.0f;
-    float meterHoldR = 0.0f;
-    int holdTicksL = 0;
-    int holdTicksR = 0;
+    float meterL = 0.0f, meterR = 0.0f;
+    float meterHoldL = 0.0f, meterHoldR = 0.0f;
+    int holdTicksL = 0, holdTicksR = 0;
     juce::Rectangle<int> meterPanelBounds;
 
-    RoyalAudioEngine::InputMode currentMode = RoyalAudioEngine::InputMode::SystemAudio;
+    int activeChannel = 0;
     juce::String statusNotice;
     bool statusIsError = false;
     int statusNoticeTicks = 0;
