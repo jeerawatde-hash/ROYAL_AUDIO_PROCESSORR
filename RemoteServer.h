@@ -611,27 +611,36 @@ private:
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>ROYAL AUDIO Remote</title>
+<title>ROYAL AUDIO Mixer Remote</title>
 <style>
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-body{margin:0;padding:12px 12px 36px;background:#0b1120;color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+body{margin:0;padding:12px 12px 42px;background:#0b1120;color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
 .hdr{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
-.title{font-size:16px;font-weight:800;letter-spacing:.5px}
-.badge{font-size:11px;padding:3px 8px;border-radius:999px;background:#1e293b;color:#86efac}
+.title{font-size:15.5px;font-weight:800;letter-spacing:.5px}
+.badge{font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px;background:#1e293b;color:#86efac}
 .status{font-size:11px;color:#94a3b8;background:#111827;border:1px solid #1e293b;border-radius:8px;padding:6px 10px;margin-bottom:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .card{background:#172033;border:1px solid #334155;border-radius:12px;padding:12px;margin-bottom:10px}
 .sec{font-size:11px;font-weight:700;color:#94a3b8;letter-spacing:.7px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center}
-.row{display:flex;gap:8px;align-items:center}
-.btn{flex:1;padding:10px 8px;border-radius:10px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-weight:700;font-size:12px;cursor:pointer}
+.row{display:flex;gap:6px;align-items:center}
+.btn{flex:1;padding:10px 6px;border-radius:10px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-weight:700;font-size:11.5px;cursor:pointer}
 .btn.active{background:#0284c7;border-color:#38bdf8;color:#fff}
-.btn.danger{background:#7f1d1d;border-color:#ef4444;color:#fee2e2}
+.btn.ch0.active{background:#0284c7;border-color:#38bdf8}
+.btn.ch1.active{background:#059669;border-color:#34d399}
+.btn.ch2.active{background:#d97706;border-color:#fbbf24}
+.btn.danger{background:#dc2626;border-color:#f87171;color:#fff}
 .btn.ok{background:#14532d;border-color:#22c55e;color:#dcfce7}
+.btn.agc-on{background:#059669;border-color:#34d399;color:#fff}
 .presets{display:grid;grid-template-columns:repeat(2,1fr);gap:6px}
 .presets .btn{padding:9px 6px;font-size:11.5px}
 .sl-row{margin-bottom:10px}
 .sl-row:last-child{margin-bottom:0}
-.sl-top{display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px;color:#cbd5e1}
+.sl-top{display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-bottom:4px;color:#cbd5e1}
 .sl-val{color:#38bdf8;font-weight:700;font-variant-numeric:tabular-nums}
+.ch-box{background:#0f172a;border:1px solid #263449;border-radius:10px;padding:9px 10px;margin-bottom:8px}
+.ch-box:last-child{margin-bottom:0}
+.ch-hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:4px}
+.ch-name{font-size:11.5px;font-weight:800;letter-spacing:.5px}
+.mute-btn{flex:0 0 42px;padding:4px 0;font-size:11px;border-radius:7px}
 input[type=range]{width:100%;height:26px;accent-color:#38bdf8;margin:0}
 .eq-grid{display:grid;grid-template-columns:repeat(1,1fr);gap:6px;max-height:360px;overflow-y:auto;padding-right:4px}
 .eq-item{display:grid;grid-template-columns:46px 1fr 48px;gap:8px;align-items:center}
@@ -641,28 +650,25 @@ input[type=range]{width:100%;height:26px;accent-color:#38bdf8;margin:0}
 </head>
 <body>
 <div class="hdr">
-  <div class="title">ROYAL AUDIO REMOTE</div>
-  <div class="badge" id="conn">CONNECTED</div>
+  <div class="title">ROYAL AUDIO V2.2 REMOTE</div>
+  <div class="badge" id="conn">CONNECTING</div>
 </div>
 <div class="status" id="status">Loading...</div>
 
 <div class="card">
-  <div class="sec"><span>INPUT MODE</span></div>
-  <div class="row">
-    <button class="btn" id="mSys" onclick="send('mode','sys')">YOUTUBE / SYSTEM</button>
-    <button class="btn" id="mMic" onclick="send('mode','mic')">MIC / LINE IN</button>
-  </div>
+  <div class="sec"><span>MIXER INPUTS (ALL SIMULTANEOUS)</span></div>
+  <div id="mixerList"></div>
 </div>
 
 <div class="card">
-  <div class="sec"><span>MAIN CONTROLS</span></div>
+  <div class="sec"><span>MASTER / OUTPUT</span></div>
   <div class="sl-row">
-    <div class="sl-top"><span>MASTER OUTPUT</span><span class="sl-val" id="vMaster">0.0 dB</span></div>
-    <input type="range" id="master" min="-24" max="12" step="0.1" oninput="onSlider('master',this.value,' dB')">
+    <div class="sl-top"><span>OUT VOL</span><span class="sl-val" id="vOutVol" style="color:#4ade80">0.0 dB</span></div>
+    <input type="range" id="outvol" min="-36" max="12" step="0.1" style="accent-color:#22c55e" oninput="onSlider('outvol',this.value)">
   </div>
   <div class="sl-row">
-    <div class="sl-top"><span>INPUT TRIM</span><span class="sl-val" id="vInput">0.0 dB</span></div>
-    <input type="range" id="input" min="-12" max="12" step="0.1" oninput="onSlider('input',this.value,' dB')">
+    <div class="sl-top"><span>MASTER</span><span class="sl-val" id="vMaster" style="color:#fb7185">0.0 dB</span></div>
+    <input type="range" id="master" min="-24" max="12" step="0.1" style="accent-color:#f43f5e" oninput="onSlider('master',this.value)">
   </div>
   <div class="row" style="margin-top:10px">
     <button class="btn" id="btnBypass" onclick="toggleBypass()">BYPASS: OFF</button>
@@ -672,12 +678,61 @@ input[type=range]{width:100%;height:26px;accent-color:#38bdf8;margin:0}
 </div>
 
 <div class="card">
+  <div class="sec"><span>EDIT CHANNEL (EQ / FX / AGC)</span></div>
+  <div class="row">
+    <button class="btn ch0" id="chBtn0" onclick="send('ch','0')">YOUTUBE</button>
+    <button class="btn ch1" id="chBtn1" onclick="send('ch','1')">MIC</button>
+    <button class="btn ch2" id="chBtn2" onclick="send('ch','2')">LINE IN</button>
+  </div>
+</div>
+
+<div class="card">
+  <div class="sec"><span id="agcTitle">PER-CHANNEL AGC</span><span class="sl-val" id="vAgcGain">0.0 dB</span></div>
+  <div class="row" style="margin-bottom:8px">
+    <button class="btn" id="btnAgc" onclick="toggleAgc()">AGC: OFF</button>
+    <button class="btn" id="btnMb" onclick="toggleMb()">3-BAND: OFF</button>
+  </div>
+  <div class="sl-row">
+    <div class="sl-top"><span>AGC TARGET</span><span class="sl-val" id="vAgcTarget">-14.0 dB</span></div>
+    <input type="range" id="agctarget" min="-24" max="-6" step="0.5" oninput="onSlider('agctarget',this.value)">
+  </div>
+  <div class="sl-row">
+    <div class="sl-top"><span>AGC MAX BOOST</span><span class="sl-val" id="vAgcBoost">6.0 dB</span></div>
+    <input type="range" id="agcboost" min="0" max="12" step="0.5" oninput="onSlider('agcboost',this.value)">
+  </div>
+  <div class="sl-row">
+    <div class="sl-top"><span>3-BAND LOW (&lt;180 Hz)</span><span class="sl-val" id="vMb0">-18.0 dB</span></div>
+    <input type="range" id="mb0" min="-36" max="0" step="0.5" oninput="onSlider('mb0',this.value)">
+  </div>
+  <div class="sl-row">
+    <div class="sl-top"><span>3-BAND MID</span><span class="sl-val" id="vMb1">-18.0 dB</span></div>
+    <input type="range" id="mb1" min="-36" max="0" step="0.5" oninput="onSlider('mb1',this.value)">
+  </div>
+  <div class="sl-row">
+    <div class="sl-top"><span>3-BAND HIGH (&gt;3.5k)</span><span class="sl-val" id="vMb2">-18.0 dB</span></div>
+    <input type="range" id="mb2" min="-36" max="0" step="0.5" oninput="onSlider('mb2',this.value)">
+  </div>
+</div>
+
+<div class="card">
+  <div class="sec"><span>HPF / LPF (ACTIVE CHANNEL)</span></div>
+  <div class="sl-row">
+    <div class="sl-top"><span>HPF</span><span class="sl-val" id="vHpf">20 Hz</span></div>
+    <input type="range" id="hpf" min="20" max="200" step="1" oninput="onSlider('hpf',this.value)">
+  </div>
+  <div class="sl-row">
+    <div class="sl-top"><span>LPF</span><span class="sl-val" id="vLpf">20000 Hz</span></div>
+    <input type="range" id="lpf" min="4000" max="20000" step="50" oninput="onSlider('lpf',this.value)">
+  </div>
+</div>
+
+<div class="card">
   <div class="sec"><span>SOUND PRESETS</span></div>
   <div class="presets" id="presets"></div>
 </div>
 
 <div class="card">
-  <div class="sec"><span>AUDIO EFFECTS</span></div>
+  <div class="sec"><span>CHANNEL EFFECTS (10)</span></div>
   <div id="fxList"></div>
 </div>
 
@@ -688,6 +743,9 @@ input[type=range]{width:100%;height:26px;accent-color:#38bdf8;margin:0}
 
 <script>
 const TOKEN = "__TOKEN__";
+const CH_NAMES = ["YOUTUBE","MIC","LINE IN"];
+const CH_SHORT = ["YT","MIC","LINE"];
+const CH_COLORS = ["#38bdf8","#34d399","#fbbf24"];
 const PRESETS = [
   [2,"BASS BOOST"],[3,"VOCAL / SPEECH"],[4,"POP"],[5,"ROCK"],
   [6,"JAZZ"],[7,"CLASSICAL"],[8,"MOVIE / SURROUND"],[9,"KARAOKE"]
@@ -695,15 +753,32 @@ const PRESETS = [
 const FX = [
   ["NOISE GATE (dB)",-90,-20,1],["COMP THRESH (dB)",-60,0,0.5],["COMP RATIO",1,20,0.1],
   ["REVERB MIX",0,0.8,0.01],["DELAY MIX",0,0.8,0.01],["DELAY TIME (ms)",50,1000,1],
-  ["STEREO WIDTH",0,2,0.01],["EXCITER",0,1,0.01],["LIMITER CEIL (dB)",-12,-0.1,0.1]
+  ["STEREO WIDTH",0,2,0.01],["EXCITER",0,1,0.01],["LIMITER CEIL (dB)",-12,-0.1,0.1],
+  ["REVERB SIZE",0.05,0.95,0.01]
 ];
 const FREQS = ["20","25","31.5","40","50","63","80","100","125","160","200","250","315","400","500","630","800","1k","1.2k","1.6k","2k","2.5k","3.2k","4k","5k","6.3k","8k","10k","12.5k","16k","20k"];
 
 let bypass = false;
+let agcOn = false;
+let mbOn = false;
+let chMuted = [false,false,false];
 let lastSend = {};
 let draggingUntil = 0;
 
 function initUI(){
+  const mEl = document.getElementById("mixerList");
+  CH_NAMES.forEach((name,i)=>{
+    const d = document.createElement("div");
+    d.className = "ch-box";
+    d.innerHTML = `<div class="ch-hdr">
+        <span class="ch-name" style="color:${CH_COLORS[i]}">${name}</span>
+        <span class="sl-val" id="vCh${i}" style="color:${CH_COLORS[i]};margin-left:auto;margin-right:8px">0.0 dB</span>
+        <button class="btn mute-btn" id="mCh${i}" onclick="toggleMute(${i})">M</button>
+      </div>
+      <input type="range" id="chvol${i}" min="-36" max="12" step="0.1" style="accent-color:${CH_COLORS[i]}" oninput="onSlider('chvol${i}',this.value)">`;
+    mEl.appendChild(d);
+  });
+
   const pEl = document.getElementById("presets");
   PRESETS.forEach(([id,name])=>{
     const b = document.createElement("button");
@@ -719,7 +794,7 @@ function initUI(){
     const d = document.createElement("div");
     d.className = "sl-row";
     d.innerHTML = `<div class="sl-top"><span>${name}</span><span class="sl-val" id="vFx${i}">0</span></div>
-      <input type="range" id="fx${i}" min="${min}" max="${max}" step="${step}" oninput="onSlider('fx${i}',this.value,'')">`;
+      <input type="range" id="fx${i}" min="${min}" max="${max}" step="${step}" oninput="onSlider('fx${i}',this.value)">`;
     fxEl.appendChild(d);
   });
 
@@ -728,7 +803,7 @@ function initUI(){
     const d = document.createElement("div");
     d.className = "eq-item";
     d.innerHTML = `<div class="eq-f">${f}</div>
-      <input type="range" id="band${i}" min="-12" max="12" step="0.1" oninput="onSlider('band${i}',this.value,' dB')">
+      <input type="range" id="band${i}" min="-12" max="12" step="0.1" oninput="onSlider('band${i}',this.value)">
       <div class="eq-v" id="vBand${i}">0.0</div>`;
     eqEl.appendChild(d);
   });
@@ -741,64 +816,129 @@ function toggleEq(){
 
 function fmt(k,v){
   const num = parseFloat(v);
-  if(k==="master"||k==="input") return num.toFixed(1)+" dB";
+  if(isNaN(num)) return "0";
+  if(k==="master"||k==="outvol"||k.startsWith("chvol")||k==="agctarget"||k==="agcboost"||k.startsWith("mb")) return num.toFixed(1)+" dB";
+  if(k==="hpf"||k==="lpf") return Math.round(num)+" Hz";
   if(k.startsWith("band")) return num.toFixed(1);
   if(k==="fx0"||k==="fx5") return Math.round(num).toString();
   if(k==="fx1"||k==="fx2"||k==="fx8") return num.toFixed(1);
   return num.toFixed(2);
 }
 
-function onSlider(k,v,suffix){
+function setVal(id, val, labelId, key){
+  const el = document.getElementById(id);
+  if(el && val !== undefined && val !== null) el.value = val;
+  if(labelId){
+    const lb = document.getElementById(labelId);
+    if(lb && val !== undefined && val !== null) lb.textContent = fmt(key, val);
+  }
+}
+
+function labelIdFor(k){
+  if(k==="master") return "vMaster";
+  if(k==="outvol") return "vOutVol";
+  if(k==="hpf") return "vHpf";
+  if(k==="lpf") return "vLpf";
+  if(k==="agctarget") return "vAgcTarget";
+  if(k==="agcboost") return "vAgcBoost";
+  if(k.startsWith("chvol")) return "vCh"+k.slice(5);
+  if(k.startsWith("mb")) return "vMb"+k.slice(2);
+  if(k.startsWith("fx")) return "vFx"+k.slice(2);
+  if(k.startsWith("band")) return "vBand"+k.slice(4);
+  return null;
+}
+
+function onSlider(k,v){
   draggingUntil = Date.now() + 700;
-  const labelId = k==="master"?"vMaster":k==="input"?"vInput":k.startsWith("fx")?("vFx"+k.slice(2)):("vBand"+k.slice(4));
-  const el = document.getElementById(labelId);
-  if(el) el.textContent = fmt(k,v);
+  const lid = labelIdFor(k);
+  if(lid){
+    const el = document.getElementById(lid);
+    if(el) el.textContent = fmt(k,v);
+  }
   const now = Date.now();
   if(lastSend[k] && now - lastSend[k] < 45) return;
   lastSend[k] = now;
   send(k, v, true);
 }
 
-function toggleBypass(){
-  send("bypass", bypass ? "0" : "1");
-}
+function toggleBypass(){ send("bypass", bypass ? "0" : "1"); }
+function toggleAgc(){ send("agc", agcOn ? "0" : "1"); }
+function toggleMb(){ send("mb", mbOn ? "0" : "1"); }
+function toggleMute(i){ send("mute"+i, chMuted[i] ? "0" : "1"); }
 
 function send(k,v,quiet){
   fetch(`/api/set?t=${encodeURIComponent(TOKEN)}&k=${encodeURIComponent(k)}&v=${encodeURIComponent(v)}`,{method:"POST"})
-    .then(()=>{ if(!quiet) setTimeout(poll,120); })
-    .catch(()=>{ document.getElementById("conn").textContent="OFFLINE"; document.getElementById("conn").style.color="#fca5a5"; });
+    .then(r=>{
+      if(!r.ok) throw new Error("HTTP "+r.status);
+      if(!quiet) setTimeout(poll,120);
+    })
+    .catch(()=>{
+      document.getElementById("conn").textContent="OFFLINE";
+      document.getElementById("conn").style.color="#fca5a5";
+    });
 }
 
 function poll(){
   fetch(`/api/state?t=${encodeURIComponent(TOKEN)}`)
-    .then(r=>r.json())
+    .then(r=>{ if(!r.ok) throw new Error("HTTP "+r.status); return r.json(); })
     .then(s=>{
       document.getElementById("conn").textContent="CONNECTED";
       document.getElementById("conn").style.color="#86efac";
       document.getElementById("status").textContent = s.status || "READY";
-      document.getElementById("mSys").className = "btn" + (s.mode==="sys"?" active":"");
-      document.getElementById("mMic").className = "btn" + (s.mode==="mic"?" active":"");
+
+      const ac = (typeof s.activeCh === "number") ? s.activeCh : (s.mode==="mic"?1:0);
+      [0,1,2].forEach(i=>{
+        const b = document.getElementById("chBtn"+i);
+        if(b) b.className = "btn ch"+i + (ac===i?" active":"");
+      });
+
+      const at = document.getElementById("agcTitle");
+      if(at) at.textContent = (CH_SHORT[ac]||"CH") + " AGC / 3-BAND";
+
       bypass = !!s.bypass;
       const bb = document.getElementById("btnBypass");
-      bb.textContent = bypass ? "BYPASS: ON" : "BYPASS: OFF";
-      bb.className = "btn" + (bypass ? " danger" : "");
+      if(bb){ bb.textContent = bypass ? "BYPASS: ON" : "BYPASS: OFF"; bb.className = "btn" + (bypass ? " danger" : ""); }
+
+      agcOn = !!s.agcOn;
+      const ba = document.getElementById("btnAgc");
+      if(ba){ ba.textContent = (CH_SHORT[ac]||"") + (agcOn ? " AGC: ON" : " AGC: OFF"); ba.className = "btn" + (agcOn ? " agc-on" : ""); }
+
+      const vg = document.getElementById("vAgcGain");
+      if(vg){
+        const gdb = parseFloat(s.agcGainDb || 0);
+        vg.textContent = (gdb >= 0 ? "+" : "") + gdb.toFixed(1) + " dB";
+      }
+
+      mbOn = !!s.mbOn;
+      const bm = document.getElementById("btnMb");
+      if(bm){ bm.textContent = mbOn ? "3-BAND: ON" : "3-BAND: OFF"; bm.className = "btn" + (mbOn ? " active" : ""); }
+
+      if(Array.isArray(s.chMute)){
+        s.chMute.forEach((m,i)=>{
+          chMuted[i] = !!m;
+          const mb = document.getElementById("mCh"+i);
+          if(mb) mb.className = "btn mute-btn" + (chMuted[i] ? " danger" : "");
+        });
+      }
+
       PRESETS.forEach(([id])=>{
         const b = document.getElementById("pr"+id);
         if(b) b.className = "btn" + (s.preset===id?" active":"");
       });
+
       if(Date.now() < draggingUntil) return;
-      document.getElementById("master").value = s.master;
-      document.getElementById("vMaster").textContent = fmt("master", s.master);
-      document.getElementById("input").value = s.input;
-      document.getElementById("vInput").textContent = fmt("input", s.input);
-      if(Array.isArray(s.fx)) s.fx.forEach((v,i)=>{
-        document.getElementById("fx"+i).value = v;
-        document.getElementById("vFx"+i).textContent = fmt("fx"+i, v);
-      });
-      if(Array.isArray(s.bands)) s.bands.forEach((v,i)=>{
-        document.getElementById("band"+i).value = v;
-        document.getElementById("vBand"+i).textContent = fmt("band"+i, v);
-      });
+
+      setVal("master", s.master, "vMaster", "master");
+      setVal("outvol", s.outVol, "vOutVol", "outvol");
+      setVal("hpf", s.hpf, "vHpf", "hpf");
+      setVal("lpf", s.lpf, "vLpf", "lpf");
+      setVal("agctarget", s.agcTarget, "vAgcTarget", "agctarget");
+      setVal("agcboost", s.agcBoost, "vAgcBoost", "agcboost");
+
+      if(Array.isArray(s.chVol)) s.chVol.forEach((v,i)=>setVal("chvol"+i, v, "vCh"+i, "chvol"+i));
+      if(Array.isArray(s.mb)) s.mb.forEach((v,i)=>setVal("mb"+i, v, "vMb"+i, "mb"+i));
+      if(Array.isArray(s.fx)) s.fx.forEach((v,i)=>setVal("fx"+i, v, "vFx"+i, "fx"+i));
+      if(Array.isArray(s.bands)) s.bands.forEach((v,i)=>setVal("band"+i, v, "vBand"+i, "band"+i));
     })
     .catch(()=>{
       document.getElementById("conn").textContent="OFFLINE";
