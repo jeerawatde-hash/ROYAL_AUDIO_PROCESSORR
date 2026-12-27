@@ -231,7 +231,7 @@ MainComponent::MainComponent()
              &deviceButton, &remoteButton, &trayButton, &delPresetButton,
              &saveButton, &loadButton, &abButton, &copyAbButton, &undoButton,
              &flatButton, &bypassButton, &scanButton,
-             &preSpecButton, &postSpecButton, &agcButton, &mbButton })
+             &preSpecButton, &postSpecButton, &subButton, &agcButton, &mbButton })
     {
         b->addListener(this);
         addAndMakeVisible(b);
@@ -285,6 +285,20 @@ MainComponent::MainComponent()
         sl.addListener(this);
         addAndMakeVisible(sl);
     };
+
+    subSlider.setSliderStyle(juce::Slider::LinearHorizontal);
+    subSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 48, 22);
+    subSlider.setRange(15.0, 60.0, 1.0);
+    subSlider.setValue(30.0, juce::dontSendNotification);
+    subSlider.setDoubleClickReturnValue(true, 30.0);
+    subSlider.setTextValueSuffix(" Hz");
+    subSlider.setColour(juce::Slider::thumbColourId, juce::Colour(0xfff59e0b));
+    subSlider.setColour(juce::Slider::trackColourId, juce::Colour(0xff334155));
+    subSlider.setColour(juce::Slider::textBoxTextColourId, juce::Colour(0xfffde68a));
+    subSlider.setColour(juce::Slider::textBoxBackgroundColourId, juce::Colour(0xff0f172a));
+    subSlider.setColour(juce::Slider::textBoxOutlineColourId, juce::Colour(0xff475569));
+    subSlider.addListener(this);
+    addAndMakeVisible(subSlider);
 
     setupHSlider(hpfLabel, "HPF", hpfSlider, 20.0, 200.0, 1.0, 20.0, " Hz", 54);
     setupHSlider(lpfLabel, "LPF", lpfSlider, 4000.0, 20000.0, 50.0, 20000.0, " Hz", 62);
@@ -684,7 +698,10 @@ void MainComponent::updateDynamicsButtonStyles()
 {
     static constexpr const char* kShortNames[channelCount] = { "YT", "MIC", "LINE" };
     const bool agcOn = engine.isChannelAgcEnabled(activeChannel);
+    const bool subOn = engine.isSubsonicEnabled();
     const bool mbOn = engine.isMultibandEnabled();
+    subButton.setButtonText(subOn ? "SUB: ON" : "SUB: OFF");
+    subButton.setColour(juce::TextButton::buttonColourId, subOn ? juce::Colour(0xffd97706) : juce::Colour(0xff1e293b));
     agcButton.setButtonText(juce::String(kShortNames[activeChannel]) + (agcOn ? " AGC: ON" : " AGC: OFF"));
     mbButton.setButtonText(mbOn ? "3-BAND: ON" : "3-BAND: OFF");
     agcButton.setColour(juce::TextButton::buttonColourId, agcOn ? juce::Colour(0xff059669) : juce::Colour(0xff1e293b));
@@ -753,6 +770,8 @@ void MainComponent::updateStatusLabel()
                     + juce::String(agcDb >= 0.0f ? "+" : "") + juce::String(agcDb, 1) + " dB";
         }
     }
+    if (engine.isSubsonicEnabled())
+        text += "  |  SUB: " + juce::String(juce::roundToInt(engine.getSubsonicHz())) + "Hz";
     if (grDb < -0.2f)
         text += "  |  LIM: " + juce::String(grDb, 1) + " dB";
 
@@ -779,6 +798,9 @@ void MainComponent::updateEqCurve()
     const float lpfVal = static_cast<float>(lpfSlider.getValue());
     const bool hpfOn = (hpfVal > 20.5f);
     const bool lpfOn = (lpfVal < 19950.0f);
+    const bool subOn = engine.isSubsonicEnabled();
+    const float subVal = static_cast<float>(subSlider.getValue());
+    const auto subCoeff = juce::dsp::IIR::ArrayCoefficients<float>::makeHighPass(sr, subVal, 0.7071f);
     const auto hpfCoeff = juce::dsp::IIR::ArrayCoefficients<float>::makeHighPass(sr, hpfVal, 0.7071f);
     const auto lpfCoeff = juce::dsp::IIR::ArrayCoefficients<float>::makeLowPass(sr, lpfVal, 0.7071f);
 
@@ -793,6 +815,7 @@ void MainComponent::updateEqCurve()
         const double omega = twoPi * freq / sr;
 
         double magSq = 1.0;
+        if (subOn) { const double sm = biquadMagSq(subCoeff, omega); magSq *= sm * sm; }
         if (hpfOn) magSq *= biquadMagSq(hpfCoeff, omega);
         if (lpfOn) magSq *= biquadMagSq(lpfCoeff, omega);
         for (int b = 0; b < RoyalAudioEngine::bandCount; ++b)
@@ -1001,6 +1024,8 @@ void MainComponent::saveSettings()
     root.setAttribute("agcEnabled", engine.isAgcEnabled());
     root.setAttribute("agcTargetDb", agcTargetSlider.getValue());
     root.setAttribute("agcMaxBoostDb", agcBoostSlider.getValue());
+    root.setAttribute("subsonicEnabled", engine.isSubsonicEnabled());
+    root.setAttribute("subsonicHz", subSlider.getValue());
     root.setAttribute("mbEnabled", engine.isMultibandEnabled());
     root.setAttribute("mbLowDb", mbLowSlider.getValue());
     root.setAttribute("mbMidDb", mbMidSlider.getValue());
@@ -1079,6 +1104,9 @@ void MainComponent::restoreSettings()
     engine.setAgcTargetDb(static_cast<float>(agcTargetSlider.getValue()));
     engine.setAgcMaxBoostDb(static_cast<float>(agcBoostSlider.getValue()));
 
+    engine.setSubsonicEnabled(xml->getBoolAttribute("subsonicEnabled", false));
+    subSlider.setValue(juce::jlimit(15.0, 60.0, xml->getDoubleAttribute("subsonicHz", 30.0)), juce::dontSendNotification);
+    engine.setSubsonicHz(static_cast<float>(subSlider.getValue()));
     engine.setMultibandEnabled(xml->getBoolAttribute("mbEnabled", false));
     mbLowSlider.setValue(juce::jlimit(-36.0, 0.0, xml->getDoubleAttribute("mbLowDb", -18.0)), juce::dontSendNotification);
     mbMidSlider.setValue(juce::jlimit(-36.0, 0.0, xml->getDoubleAttribute("mbMidDb", -18.0)), juce::dontSendNotification);
@@ -1254,12 +1282,38 @@ void MainComponent::showRemoteQrDialog()
 juce::String MainComponent::buildRemoteStateJson() const
 {
     auto obj = std::make_unique<juce::DynamicObject>();
+    obj->setProperty("activeCh", activeChannel);
     obj->setProperty("mode", activeChannel == 1 ? "mic" : "sys");
     obj->setProperty("master", masterGain.getValue());
+    obj->setProperty("outVol", outputVolSlider.getValue());
     obj->setProperty("input", engine.getChannelVolumeDb(activeChannel));
+    obj->setProperty("subOn", engine.isSubsonicEnabled());
+    obj->setProperty("subHz", subSlider.getValue());
+    obj->setProperty("hpf", hpfSlider.getValue());
+    obj->setProperty("lpf", lpfSlider.getValue());
+    obj->setProperty("agcOn", engine.isChannelAgcEnabled(activeChannel));
+    obj->setProperty("agcTarget", agcTargetSlider.getValue());
+    obj->setProperty("agcBoost", agcBoostSlider.getValue());
+    obj->setProperty("agcGainDb", engine.getChannelAgcCurrentGainDb(activeChannel));
+    obj->setProperty("mbOn", engine.isMultibandEnabled());
     obj->setProperty("bypass", bypassEnabled);
     obj->setProperty("preset", presetBox.getSelectedId());
     obj->setProperty("status", status.getText());
+
+    juce::Array<juce::var> chVolArr, chMuteArr;
+    for (int ch = 0; ch < channelCount; ++ch)
+    {
+        chVolArr.add(engine.getChannelVolumeDb(ch));
+        chMuteArr.add(engine.isChannelMuted(ch));
+    }
+    obj->setProperty("chVol", chVolArr);
+    obj->setProperty("chMute", chMuteArr);
+
+    juce::Array<juce::var> mbArr;
+    mbArr.add(mbLowSlider.getValue());
+    mbArr.add(mbMidSlider.getValue());
+    mbArr.add(mbHighSlider.getValue());
+    obj->setProperty("mb", mbArr);
 
     juce::Array<juce::var> fxArr;
     for (int i = 0; i < effectCount; ++i)
@@ -1276,9 +1330,59 @@ juce::String MainComponent::buildRemoteStateJson() const
 
 void MainComponent::handleRemoteCommand(const juce::String& key, const juce::String& value)
 {
+    if (key == "ch") { selectEditChannel(juce::jlimit(0, channelCount - 1, value.getIntValue())); return; }
     if (key == "mode") { selectEditChannel(value == "mic" ? 1 : 0); return; }
     if (key == "master") { masterGain.setValue(juce::jlimit(-24.0, 12.0, value.getDoubleValue()), juce::sendNotificationSync); return; }
+    if (key == "outvol") { outputVolSlider.setValue(juce::jlimit(-36.0, 12.0, value.getDoubleValue()), juce::sendNotificationSync); return; }
     if (key == "input") { mixVolSliders[static_cast<size_t>(activeChannel)].setValue(juce::jlimit(-36.0, 12.0, value.getDoubleValue()), juce::sendNotificationSync); return; }
+    if (key.startsWith("chvol"))
+    {
+        const int ch = key.substring(5).getIntValue();
+        if (ch >= 0 && ch < channelCount)
+            mixVolSliders[static_cast<size_t>(ch)].setValue(juce::jlimit(-36.0, 12.0, value.getDoubleValue()), juce::sendNotificationSync);
+        return;
+    }
+    if (key.startsWith("mute"))
+    {
+        const int ch = key.substring(4).getIntValue();
+        if (ch >= 0 && ch < channelCount)
+        {
+            engine.setChannelMuted(ch, value == "1" || value == "true");
+            updateMuteButtonStyle(ch);
+            saveSettings();
+        }
+        return;
+    }
+    if (key == "subon")
+    {
+        engine.setSubsonicEnabled(value == "1" || value == "true");
+        updateDynamicsButtonStyles();
+        updateEqCurve();
+        saveSettings();
+        return;
+    }
+    if (key == "subhz") { subSlider.setValue(juce::jlimit(15.0, 60.0, value.getDoubleValue()), juce::sendNotificationSync); return; }
+    if (key == "hpf") { hpfSlider.setValue(juce::jlimit(20.0, 200.0, value.getDoubleValue()), juce::sendNotificationSync); return; }
+    if (key == "lpf") { lpfSlider.setValue(juce::jlimit(4000.0, 20000.0, value.getDoubleValue()), juce::sendNotificationSync); return; }
+    if (key == "agc")
+    {
+        engine.setChannelAgcEnabled(activeChannel, value == "1" || value == "true");
+        updateDynamicsButtonStyles();
+        saveSettings();
+        return;
+    }
+    if (key == "agctarget") { agcTargetSlider.setValue(juce::jlimit(-24.0, -6.0, value.getDoubleValue()), juce::sendNotificationSync); return; }
+    if (key == "agcboost") { agcBoostSlider.setValue(juce::jlimit(0.0, 12.0, value.getDoubleValue()), juce::sendNotificationSync); return; }
+    if (key == "mb")
+    {
+        engine.setMultibandEnabled(value == "1" || value == "true");
+        updateDynamicsButtonStyles();
+        saveSettings();
+        return;
+    }
+    if (key == "mb0") { mbLowSlider.setValue(juce::jlimit(-36.0, 0.0, value.getDoubleValue()), juce::sendNotificationSync); return; }
+    if (key == "mb1") { mbMidSlider.setValue(juce::jlimit(-36.0, 0.0, value.getDoubleValue()), juce::sendNotificationSync); return; }
+    if (key == "mb2") { mbHighSlider.setValue(juce::jlimit(-36.0, 0.0, value.getDoubleValue()), juce::sendNotificationSync); return; }
     if (key == "bypass")
     {
         bypassEnabled = (value == "1" || value == "true");
@@ -1464,12 +1568,14 @@ void MainComponent::resized()
 
     status.setBounds(20, 44, getWidth() - 40, 20);
 
-    // EQ panel top row: active channel label + HPF + LPF
-    eqTitle.setBounds(26, 75, 560, 24);
-    hpfLabel.setBounds(getWidth() - 510, 76, 30, 22);
-    hpfSlider.setBounds(getWidth() - 478, 76, 175, 22);
-    lpfLabel.setBounds(getWidth() - 290, 76, 30, 22);
-    lpfSlider.setBounds(getWidth() - 258, 76, 230, 22);
+    // EQ panel top row: active channel label + SUBSONIC (24dB/oct LR4) + HPF + LPF
+    eqTitle.setBounds(26, 75, 500, 24);
+    subButton.setBounds(getWidth() - 728, 76, 76, 22);
+    subSlider.setBounds(getWidth() - 646, 76, 168, 22);
+    hpfLabel.setBounds(getWidth() - 468, 76, 28, 22);
+    hpfSlider.setBounds(getWidth() - 438, 76, 162, 22);
+    lpfLabel.setBounds(getWidth() - 266, 76, 28, 22);
+    lpfSlider.setBounds(getWidth() - 236, 76, 210, 22);
 
     const int left = 22, top = 104, total = getWidth() - 44;
     const int cell = total / RoyalAudioEngine::bandCount;
@@ -1609,6 +1715,7 @@ void MainComponent::sliderValueChanged(juce::Slider* s)
     if (s == &mbLowSlider)      { engine.setMultibandThreshDb(0, static_cast<float>(s->getValue())); return; }
     if (s == &mbMidSlider)      { engine.setMultibandThreshDb(1, static_cast<float>(s->getValue())); return; }
     if (s == &mbHighSlider)     { engine.setMultibandThreshDb(2, static_cast<float>(s->getValue())); return; }
+    if (s == &subSlider)        { engine.setSubsonicHz(static_cast<float>(s->getValue())); updateEqCurve(); return; }
     if (s == &hpfSlider)        { engine.setChannelHighPassHz(activeChannel, static_cast<float>(s->getValue())); updateEqCurve(); return; }
     if (s == &lpfSlider)        { engine.setChannelLowPassHz(activeChannel, static_cast<float>(s->getValue())); updateEqCurve(); return; }
 
@@ -1670,6 +1777,13 @@ void MainComponent::buttonClicked(juce::Button* b)
     else if (b == &undoButton)      performUndo();
     else if (b == &preSpecButton)   { engine.setSpectrumPost(false); updateSpectrumButtonStyles(); saveSettings(); }
     else if (b == &postSpecButton)  { engine.setSpectrumPost(true);  updateSpectrumButtonStyles(); saveSettings(); }
+    else if (b == &subButton)
+    {
+        engine.setSubsonicEnabled(!engine.isSubsonicEnabled());
+        updateDynamicsButtonStyles();
+        updateEqCurve();
+        saveSettings();
+    }
     else if (b == &agcButton)
     {
         engine.setChannelAgcEnabled(activeChannel, !engine.isChannelAgcEnabled(activeChannel));

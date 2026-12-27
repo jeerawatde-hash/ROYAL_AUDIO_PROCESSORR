@@ -140,9 +140,10 @@ private:
     // Spectrum / Dynamics / Filter controls
     juce::TextButton preSpecButton { "PRE" };
     juce::TextButton postSpecButton { "POST" };
+    juce::TextButton subButton { "SUB: OFF" };
     juce::TextButton agcButton { "AGC: OFF" };
     juce::TextButton mbButton { "3-BAND: OFF" };
-    juce::Slider hpfSlider, lpfSlider;
+    juce::Slider subSlider, hpfSlider, lpfSlider;
     juce::Slider agcTargetSlider, agcBoostSlider, mbLowSlider, mbMidSlider, mbHighSlider;
 
     std::array<juce::Slider, RoyalAudioEngine::bandCount> bands;

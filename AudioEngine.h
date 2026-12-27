@@ -200,6 +200,11 @@ public:
     float getAgcMaxBoostDb() const noexcept;
     float getAgcCurrentGainDb() const noexcept;
 
+    void setSubsonicEnabled(bool enabled) noexcept;
+    bool isSubsonicEnabled() const noexcept;
+    void setSubsonicHz(float hz) noexcept;
+    float getSubsonicHz() const noexcept;
+
     void setMultibandEnabled(bool enabled) noexcept;
     bool isMultibandEnabled() const noexcept;
     void setMultibandThreshDb(int band, float db) noexcept;
@@ -272,6 +277,9 @@ private:
     std::atomic<float> limiterCeilingDb { -1.0f };
     std::atomic<bool> bypass { false };
     std::atomic<bool> postSpectrum { true };
+    std::atomic<bool> subsonicEnabled { false };
+    std::atomic<float> subsonicHz { 30.0f };
+    std::atomic<bool> subsonicDirty { true };
     // Per-channel AGC lives inside ChannelDsp
     std::atomic<bool> multibandEnabled { false };
     std::array<std::atomic<float>, 3> multibandThreshDb {};
@@ -282,6 +290,10 @@ private:
     std::atomic<bool> clipL { false };
     std::atomic<bool> clipR { false };
     std::atomic<double> activeSampleRate { 48000.0 };
+
+    // Master bus Subsonic 24 dB/oct Linkwitz-Riley 4th-order HPF (15-60 Hz)
+    std::array<std::array<juce::dsp::IIR::Filter<float>, 2>, 2> subsonicFilters;
+    void updateSubsonicCoefficients() noexcept;
 
     // Master bus 3-band Linkwitz-Riley 4th-order crossover (180 Hz / 3500 Hz)
     std::array<std::array<juce::dsp::IIR::Filter<float>, 2>, 2> mbLowLp;

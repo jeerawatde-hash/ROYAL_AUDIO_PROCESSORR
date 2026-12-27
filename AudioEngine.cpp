@@ -123,6 +123,8 @@ void RoyalAudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device)
     {
         for (int st = 0; st < 2; ++st)
         {
+            subsonicFilters[static_cast<size_t>(s)][static_cast<size_t>(st)].reset();
+            subsonicFilters[static_cast<size_t>(s)][static_cast<size_t>(st)].prepare(spec);
             mbLowLp[static_cast<size_t>(s)][static_cast<size_t>(st)].reset();
             mbLowLp[static_cast<size_t>(s)][static_cast<size_t>(st)].prepare(spec);
             mbLowHp[static_cast<size_t>(s)][static_cast<size_t>(st)].reset();
@@ -134,6 +136,8 @@ void RoyalAudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device)
         }
     }
 
+    updateSubsonicCoefficients();
+    subsonicDirty.store(false, std::memory_order_release);
     updateCrossoverCoefficients();
     clearProcessingStateOnAudioThread();
     resetStateRequested.store(false, std::memory_order_release);
@@ -173,6 +177,7 @@ void RoyalAudioEngine::clearProcessingStateOnAudioThread() noexcept
     {
         for (int st = 0; st < 2; ++st)
         {
+            subsonicFilters[static_cast<size_t>(s)][static_cast<size_t>(st)].reset();
             mbLowLp[static_cast<size_t>(s)][static_cast<size_t>(st)].reset();
             mbLowHp[static_cast<size_t>(s)][static_cast<size_t>(st)].reset();
             mbHighLp[static_cast<size_t>(s)][static_cast<size_t>(st)].reset();
@@ -387,6 +392,30 @@ float RoyalAudioEngine::getAgcTargetDb() const noexcept { return getChannelAgcTa
 void RoyalAudioEngine::setAgcMaxBoostDb(float db) noexcept { setChannelAgcMaxBoostDb(activeEditChannel.load(std::memory_order_relaxed), db); }
 float RoyalAudioEngine::getAgcMaxBoostDb() const noexcept { return getChannelAgcMaxBoostDb(activeEditChannel.load(std::memory_order_relaxed)); }
 float RoyalAudioEngine::getAgcCurrentGainDb() const noexcept { return getChannelAgcCurrentGainDb(activeEditChannel.load(std::memory_order_relaxed)); }
+
+void RoyalAudioEngine::setSubsonicEnabled(bool enabled) noexcept
+{
+    subsonicEnabled.store(enabled, std::memory_order_relaxed);
+    subsonicDirty.store(true, std::memory_order_release);
+}
+bool RoyalAudioEngine::isSubsonicEnabled() const noexcept { return subsonicEnabled.load(std::memory_order_relaxed); }
+void RoyalAudioEngine::setSubsonicHz(float hz) noexcept
+{
+    subsonicHz.store(juce::jlimit(15.0f, 60.0f, hz), std::memory_order_relaxed);
+    subsonicDirty.store(true, std::memory_order_release);
+}
+float RoyalAudioEngine::getSubsonicHz() const noexcept { return subsonicHz.load(std::memory_order_relaxed); }
+
+void RoyalAudioEngine::updateSubsonicCoefficients() noexcept
+{
+    const double sr = activeSampleRate.load(std::memory_order_relaxed);
+    if (sr <= 1000.0) return;
+    const float fc = juce::jlimit(15.0f, static_cast<float>(sr * 0.1), subsonicHz.load(std::memory_order_relaxed));
+    auto coeffs = juce::dsp::IIR::Coefficients<float>::makeHighPass(sr, fc, 0.70710678f);
+    for (int s = 0; s < 2; ++s)
+        for (int st = 0; st < 2; ++st)
+            subsonicFilters[static_cast<size_t>(s)][static_cast<size_t>(st)].coefficients = coeffs;
+}
 
 void RoyalAudioEngine::setMultibandEnabled(bool enabled) noexcept { multibandEnabled.store(enabled, std::memory_order_relaxed); }
 bool RoyalAudioEngine::isMultibandEnabled() const noexcept { return multibandEnabled.load(std::memory_order_relaxed); }
@@ -764,9 +793,29 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
             juce::FloatVectorOperations::add(mixR, scratchR.data(), safeN);
     }
 
-    // 2. Master Bus: 3-Band Multiband Comp -> Master Vol -> Output Vol -> Smooth Limiter
+    // 2. Master Bus: Subsonic LR4 24dB/oct -> 3-Band Multiband Comp -> Master Vol -> Output Vol -> Smooth Limiter
     if (!bp)
     {
+        if (subsonicDirty.exchange(false, std::memory_order_acq_rel))
+            updateSubsonicCoefficients();
+
+        if (subsonicEnabled.load(std::memory_order_relaxed))
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                float l = mixL[i];
+                l = subsonicFilters[0][0].processSample(l);
+                l = subsonicFilters[0][1].processSample(l);
+                mixL[i] = l;
+                if (mixR != mixL)
+                {
+                    float r = mixR[i];
+                    r = subsonicFilters[1][0].processSample(r);
+                    r = subsonicFilters[1][1].processSample(r);
+                    mixR[i] = r;
+                }
+            }
+        }
 
         if (multibandEnabled.load(std::memory_order_relaxed))
         {

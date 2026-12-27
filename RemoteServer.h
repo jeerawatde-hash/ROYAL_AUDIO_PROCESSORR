@@ -650,7 +650,7 @@ input[type=range]{width:100%;height:26px;accent-color:#38bdf8;margin:0}
 </head>
 <body>
 <div class="hdr">
-  <div class="title">ROYAL AUDIO V2.2 REMOTE</div>
+  <div class="title">ROYAL AUDIO V2.3 REMOTE</div>
   <div class="badge" id="conn">CONNECTING</div>
 </div>
 <div class="status" id="status">Loading...</div>
@@ -715,7 +715,14 @@ input[type=range]{width:100%;height:26px;accent-color:#38bdf8;margin:0}
 </div>
 
 <div class="card">
-  <div class="sec"><span>HPF / LPF (ACTIVE CHANNEL)</span></div>
+  <div class="sec"><span>SUBSONIC (24dB/OCT) / HPF / LPF</span></div>
+  <div class="row" style="margin-bottom:8px">
+    <button class="btn" id="btnSub" onclick="toggleSub()">SUBSONIC: OFF</button>
+  </div>
+  <div class="sl-row">
+    <div class="sl-top"><span>SUBSONIC CUTOFF</span><span class="sl-val" id="vSubHz" style="color:#fbbf24">30 Hz</span></div>
+    <input type="range" id="subhz" min="15" max="60" step="1" style="accent-color:#f59e0b" oninput="onSlider('subhz',this.value)">
+  </div>
   <div class="sl-row">
     <div class="sl-top"><span>HPF</span><span class="sl-val" id="vHpf">20 Hz</span></div>
     <input type="range" id="hpf" min="20" max="200" step="1" oninput="onSlider('hpf',this.value)">
@@ -759,6 +766,7 @@ const FX = [
 const FREQS = ["20","25","31.5","40","50","63","80","100","125","160","200","250","315","400","500","630","800","1k","1.2k","1.6k","2k","2.5k","3.2k","4k","5k","6.3k","8k","10k","12.5k","16k","20k"];
 
 let bypass = false;
+let subOn = false;
 let agcOn = false;
 let mbOn = false;
 let chMuted = [false,false,false];
@@ -818,7 +826,7 @@ function fmt(k,v){
   const num = parseFloat(v);
   if(isNaN(num)) return "0";
   if(k==="master"||k==="outvol"||k.startsWith("chvol")||k==="agctarget"||k==="agcboost"||k.startsWith("mb")) return num.toFixed(1)+" dB";
-  if(k==="hpf"||k==="lpf") return Math.round(num)+" Hz";
+  if(k==="subhz"||k==="hpf"||k==="lpf") return Math.round(num)+" Hz";
   if(k.startsWith("band")) return num.toFixed(1);
   if(k==="fx0"||k==="fx5") return Math.round(num).toString();
   if(k==="fx1"||k==="fx2"||k==="fx8") return num.toFixed(1);
@@ -837,6 +845,7 @@ function setVal(id, val, labelId, key){
 function labelIdFor(k){
   if(k==="master") return "vMaster";
   if(k==="outvol") return "vOutVol";
+  if(k==="subhz") return "vSubHz";
   if(k==="hpf") return "vHpf";
   if(k==="lpf") return "vLpf";
   if(k==="agctarget") return "vAgcTarget";
@@ -861,6 +870,7 @@ function onSlider(k,v){
   send(k, v, true);
 }
 
+function toggleSub(){ send("subon", subOn ? "0" : "1"); }
 function toggleBypass(){ send("bypass", bypass ? "0" : "1"); }
 function toggleAgc(){ send("agc", agcOn ? "0" : "1"); }
 function toggleMb(){ send("mb", mbOn ? "0" : "1"); }
@@ -909,6 +919,10 @@ function poll(){
         vg.textContent = (gdb >= 0 ? "+" : "") + gdb.toFixed(1) + " dB";
       }
 
+      subOn = !!s.subOn;
+      const bs = document.getElementById("btnSub");
+      if(bs){ bs.textContent = subOn ? "SUBSONIC: ON" : "SUBSONIC: OFF"; bs.className = "btn" + (subOn ? " ch2 active" : ""); }
+
       mbOn = !!s.mbOn;
       const bm = document.getElementById("btnMb");
       if(bm){ bm.textContent = mbOn ? "3-BAND: ON" : "3-BAND: OFF"; bm.className = "btn" + (mbOn ? " active" : ""); }
@@ -930,6 +944,7 @@ function poll(){
 
       setVal("master", s.master, "vMaster", "master");
       setVal("outvol", s.outVol, "vOutVol", "outvol");
+      setVal("subhz", s.subHz, "vSubHz", "subhz");
       setVal("hpf", s.hpf, "vHpf", "hpf");
       setVal("lpf", s.lpf, "vLpf", "lpf");
       setVal("agctarget", s.agcTarget, "vAgcTarget", "agctarget");
