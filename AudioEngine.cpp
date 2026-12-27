@@ -727,10 +727,12 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
 
             if (revMix > 0.001f)
             {
+                // JUCE Reverb applies an internal dryScaleFactor of 2.0 (+6 dB),
+                // so 0.5f produces true unity (0 dB) dry gain with no drop at 0.00.
                 ch.reverbParams.roomSize = revSize;
                 ch.reverbParams.damping = 0.5f + (1.0f - revSize) * 0.25f;
                 ch.reverbParams.wetLevel = revMix;
-                ch.reverbParams.dryLevel = 1.0f - revMix * 0.5f;
+                ch.reverbParams.dryLevel = 0.5f * (1.0f - revMix * 0.25f);
                 ch.reverb.setParameters(ch.reverbParams);
                 ch.reverb.processStereo(scratchL.data(), scratchR.data(), safeN);
             }
