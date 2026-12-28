@@ -184,6 +184,15 @@ public:
     void setSpectrumPost(bool post) noexcept;
     bool isSpectrumPost() const noexcept;
 
+    void setChannelBassCutEnabled(int ch, bool enabled) noexcept;
+    bool isChannelBassCutEnabled(int ch) const noexcept;
+    void setChannelBassCutFreqHz(int ch, float hz) noexcept;
+    float getChannelBassCutFreqHz(int ch) const noexcept;
+    void setChannelBassCutDb(int ch, float db) noexcept;
+    float getChannelBassCutDb(int ch) const noexcept;
+    void setChannelBassCutQ(int ch, float q) noexcept;
+    float getChannelBassCutQ(int ch) const noexcept;
+
     void setChannelAgcEnabled(int ch, bool enabled) noexcept;
     bool isChannelAgcEnabled(int ch) const noexcept;
     void setChannelAgcTargetDb(int ch, float db) noexcept;
@@ -231,6 +240,10 @@ private:
         std::atomic<float> peak { 0.0f };
         std::atomic<float> hpfHz { 20.0f };
         std::atomic<float> lpfHz { 20000.0f };
+        std::atomic<bool> bassCutEnabled { false };
+        std::atomic<float> bassCutFreqHz { 95.0f };
+        std::atomic<float> bassCutDb { -3.0f };
+        std::atomic<float> bassCutQ { 0.70f };
         std::atomic<bool> coeffsDirty { true };
         std::array<std::atomic<float>, bandCount> bandGains {};
         std::array<std::atomic<float>, ParameterCount> params {};
@@ -238,6 +251,7 @@ private:
         std::array<std::array<juce::dsp::IIR::Filter<float>, bandCount>, 2> filters;
         std::array<juce::dsp::IIR::Filter<float>, 2> hpfFilters;
         std::array<juce::dsp::IIR::Filter<float>, 2> lpfFilters;
+        std::array<juce::dsp::IIR::Filter<float>, 2> bassCutFilters;
 
         juce::Reverb reverb;
         juce::Reverb::Parameters reverbParams;

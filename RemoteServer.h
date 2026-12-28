@@ -650,7 +650,7 @@ input[type=range]{width:100%;height:26px;accent-color:#38bdf8;margin:0}
 </head>
 <body>
 <div class="hdr">
-  <div class="title">ROYAL AUDIO V2.3 REMOTE</div>
+  <div class="title">ROYAL AUDIO V2.4 REMOTE</div>
   <div class="badge" id="conn">CONNECTING</div>
 </div>
 <div class="status" id="status">Loading...</div>
@@ -733,6 +733,25 @@ input[type=range]{width:100%;height:26px;accent-color:#38bdf8;margin:0}
   </div>
 </div>
 
+<div class="card" id="bassCutCard">
+  <div class="sec"><span id="bcTitle">BASS CUT (YT / LINE IN ONLY)</span></div>
+  <div class="row" style="margin-bottom:8px">
+    <button class="btn" id="btnBc" onclick="toggleBc()">BASS CUT: OFF</button>
+  </div>
+  <div class="sl-row">
+    <div class="sl-top"><span>FREQ (Hz)</span><span class="sl-val" id="vBcFreq" style="color:#2dd4bf">95 Hz</span></div>
+    <input type="range" id="bcfreq" min="40" max="180" step="1" style="accent-color:#14b8a6" oninput="onSlider('bcfreq',this.value)">
+  </div>
+  <div class="sl-row">
+    <div class="sl-top"><span>CUT (dB)</span><span class="sl-val" id="vBcDb" style="color:#2dd4bf">-3.0 dB</span></div>
+    <input type="range" id="bcdb" min="-18" max="0" step="0.1" style="accent-color:#14b8a6" oninput="onSlider('bcdb',this.value)">
+  </div>
+  <div class="sl-row">
+    <div class="sl-top"><span>SLOPE Q</span><span class="sl-val" id="vBcQ" style="color:#2dd4bf">0.70</span></div>
+    <input type="range" id="bcq" min="0.4" max="2.0" step="0.05" style="accent-color:#14b8a6" oninput="onSlider('bcq',this.value)">
+  </div>
+</div>
+
 <div class="card">
   <div class="sec"><span>SOUND PRESETS</span></div>
   <div class="presets" id="presets"></div>
@@ -766,6 +785,7 @@ const FX = [
 const FREQS = ["20","25","31.5","40","50","63","80","100","125","160","200","250","315","400","500","630","800","1k","1.2k","1.6k","2k","2.5k","3.2k","4k","5k","6.3k","8k","10k","12.5k","16k","20k"];
 
 let bypass = false;
+let bcOn = false;
 let subOn = false;
 let agcOn = false;
 let mbOn = false;
@@ -826,7 +846,9 @@ function fmt(k,v){
   const num = parseFloat(v);
   if(isNaN(num)) return "0";
   if(k==="master"||k==="outvol"||k.startsWith("chvol")||k==="agctarget"||k==="agcboost"||k.startsWith("mb")) return num.toFixed(1)+" dB";
-  if(k==="subhz"||k==="hpf"||k==="lpf") return Math.round(num)+" Hz";
+  if(k==="subhz"||k==="hpf"||k==="lpf"||k==="bcfreq") return Math.round(num)+" Hz";
+  if(k==="bcdb") return num.toFixed(1)+" dB";
+  if(k==="bcq") return num.toFixed(2);
   if(k.startsWith("band")) return num.toFixed(1);
   if(k==="fx0"||k==="fx5") return Math.round(num).toString();
   if(k==="fx1"||k==="fx2"||k==="fx8") return num.toFixed(1);
@@ -845,6 +867,9 @@ function setVal(id, val, labelId, key){
 function labelIdFor(k){
   if(k==="master") return "vMaster";
   if(k==="outvol") return "vOutVol";
+  if(k==="bcfreq") return "vBcFreq";
+  if(k==="bcdb") return "vBcDb";
+  if(k==="bcq") return "vBcQ";
   if(k==="subhz") return "vSubHz";
   if(k==="hpf") return "vHpf";
   if(k==="lpf") return "vLpf";
@@ -870,6 +895,7 @@ function onSlider(k,v){
   send(k, v, true);
 }
 
+function toggleBc(){ send("bcon", bcOn ? "0" : "1"); }
 function toggleSub(){ send("subon", subOn ? "0" : "1"); }
 function toggleBypass(){ send("bypass", bypass ? "0" : "1"); }
 function toggleAgc(){ send("agc", agcOn ? "0" : "1"); }
@@ -919,6 +945,16 @@ function poll(){
         vg.textContent = (gdb >= 0 ? "+" : "") + gdb.toFixed(1) + " dB";
       }
 
+      bcOn = !!s.bcOn;
+      const bcCard = document.getElementById("bassCutCard");
+      if(bcCard) bcCard.style.opacity = (ac === 1) ? "0.45" : "1";
+      const bbc = document.getElementById("btnBc");
+      if(bbc){
+        bbc.disabled = (ac === 1);
+        bbc.textContent = (ac === 1) ? "MIC: BASS CUT N/A" : ((CH_SHORT[ac]||"") + (bcOn ? " BASS CUT: ON" : " BASS CUT: OFF"));
+        bbc.className = "btn" + ((ac !== 1 && bcOn) ? " agc-on" : "");
+      }
+
       subOn = !!s.subOn;
       const bs = document.getElementById("btnSub");
       if(bs){ bs.textContent = subOn ? "SUBSONIC: ON" : "SUBSONIC: OFF"; bs.className = "btn" + (subOn ? " ch2 active" : ""); }
@@ -944,6 +980,9 @@ function poll(){
 
       setVal("master", s.master, "vMaster", "master");
       setVal("outvol", s.outVol, "vOutVol", "outvol");
+      setVal("bcfreq", s.bcFreq, "vBcFreq", "bcfreq");
+      setVal("bcdb", s.bcDb, "vBcDb", "bcdb");
+      setVal("bcq", s.bcQ, "vBcQ", "bcq");
       setVal("subhz", s.subHz, "vSubHz", "subhz");
       setVal("hpf", s.hpf, "vHpf", "hpf");
       setVal("lpf", s.lpf, "vLpf", "lpf");

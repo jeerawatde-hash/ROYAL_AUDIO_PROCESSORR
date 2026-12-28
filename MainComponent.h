@@ -34,6 +34,10 @@ private:
         bool agcEnabled = false;
         double agcTargetDb = -14.0;
         double agcMaxBoostDb = 6.0;
+        bool bassCutEnabled = false;
+        double bassCutFreqHz = 95.0;
+        double bassCutDb = -3.0;
+        double bassCutQ = 0.70;
         std::array<double, RoyalAudioEngine::bandCount> bands {};
         std::array<double, effectCount> effects {};
     };
@@ -101,6 +105,7 @@ private:
 
     juce::Label title, status, eqTitle, effectsTitle, spectrumTitle, meterTitle;
     juce::Label hpfLabel, lpfLabel, agcTargetLabel, agcBoostLabel, mbLowLabel, mbMidLabel, mbHighLabel;
+    juce::Label bassCutFreqLabel, bassCutDbLabel, bassCutQLabel;
     juce::Label mixerTitle, outVolLabel, masterLabel;
 
     // Top empty-gap EQ page switcher buttons (YOUTUBE / MIC / LINE)
@@ -140,10 +145,12 @@ private:
     // Spectrum / Dynamics / Filter controls
     juce::TextButton preSpecButton { "PRE" };
     juce::TextButton postSpecButton { "POST" };
+    juce::TextButton bassCutButton { "BASS CUT: OFF" };
     juce::TextButton subButton { "SUB: OFF" };
     juce::TextButton agcButton { "AGC: OFF" };
     juce::TextButton mbButton { "3-BAND: OFF" };
     juce::Slider subSlider, hpfSlider, lpfSlider;
+    juce::Slider bassCutFreqSlider, bassCutDbSlider, bassCutQSlider;
     juce::Slider agcTargetSlider, agcBoostSlider, mbLowSlider, mbMidSlider, mbHighSlider;
 
     std::array<juce::Slider, RoyalAudioEngine::bandCount> bands;

@@ -112,6 +112,8 @@ void RoyalAudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device)
             ch.hpfFilters[static_cast<size_t>(s)].prepare(spec);
             ch.lpfFilters[static_cast<size_t>(s)].reset();
             ch.lpfFilters[static_cast<size_t>(s)].prepare(spec);
+            ch.bassCutFilters[static_cast<size_t>(s)].reset();
+            ch.bassCutFilters[static_cast<size_t>(s)].prepare(spec);
         }
         ch.delayL.assign(maxDelay, 0.0f);
         ch.delayR.assign(maxDelay, 0.0f);
@@ -159,6 +161,7 @@ void RoyalAudioEngine::clearProcessingStateOnAudioThread() noexcept
                 f.reset();
             ch.hpfFilters[static_cast<size_t>(s)].reset();
             ch.lpfFilters[static_cast<size_t>(s)].reset();
+            ch.bassCutFilters[static_cast<size_t>(s)].reset();
         }
         std::fill(ch.delayL.begin(), ch.delayL.end(), 0.0f);
         std::fill(ch.delayR.begin(), ch.delayR.end(), 0.0f);
@@ -350,6 +353,52 @@ bool RoyalAudioEngine::isBypassed() const noexcept { return bypass.load(std::mem
 void RoyalAudioEngine::setSpectrumPost(bool post) noexcept { postSpectrum.store(post, std::memory_order_relaxed); }
 bool RoyalAudioEngine::isSpectrumPost() const noexcept { return postSpectrum.load(std::memory_order_relaxed); }
 
+void RoyalAudioEngine::setChannelBassCutEnabled(int ch, bool enabled) noexcept
+{
+    if (ch < 0 || ch >= channelCount || ch == 1) return; // YOUTUBE & LINE IN only
+    auto& c = channels[static_cast<size_t>(ch)];
+    c.bassCutEnabled.store(enabled, std::memory_order_relaxed);
+    c.coeffsDirty.store(true, std::memory_order_release);
+}
+bool RoyalAudioEngine::isChannelBassCutEnabled(int ch) const noexcept
+{
+    if (ch < 0 || ch >= channelCount || ch == 1) return false;
+    return channels[static_cast<size_t>(ch)].bassCutEnabled.load(std::memory_order_relaxed);
+}
+void RoyalAudioEngine::setChannelBassCutFreqHz(int ch, float hz) noexcept
+{
+    if (ch < 0 || ch >= channelCount || ch == 1) return;
+    auto& c = channels[static_cast<size_t>(ch)];
+    c.bassCutFreqHz.store(juce::jlimit(40.0f, 180.0f, hz), std::memory_order_relaxed);
+    c.coeffsDirty.store(true, std::memory_order_release);
+}
+float RoyalAudioEngine::getChannelBassCutFreqHz(int ch) const noexcept
+{
+    return (ch >= 0 && ch < channelCount) ? channels[static_cast<size_t>(ch)].bassCutFreqHz.load(std::memory_order_relaxed) : 95.0f;
+}
+void RoyalAudioEngine::setChannelBassCutDb(int ch, float db) noexcept
+{
+    if (ch < 0 || ch >= channelCount || ch == 1) return;
+    auto& c = channels[static_cast<size_t>(ch)];
+    c.bassCutDb.store(juce::jlimit(-18.0f, 0.0f, db), std::memory_order_relaxed);
+    c.coeffsDirty.store(true, std::memory_order_release);
+}
+float RoyalAudioEngine::getChannelBassCutDb(int ch) const noexcept
+{
+    return (ch >= 0 && ch < channelCount) ? channels[static_cast<size_t>(ch)].bassCutDb.load(std::memory_order_relaxed) : -3.0f;
+}
+void RoyalAudioEngine::setChannelBassCutQ(int ch, float q) noexcept
+{
+    if (ch < 0 || ch >= channelCount || ch == 1) return;
+    auto& c = channels[static_cast<size_t>(ch)];
+    c.bassCutQ.store(juce::jlimit(0.40f, 2.00f, q), std::memory_order_relaxed);
+    c.coeffsDirty.store(true, std::memory_order_release);
+}
+float RoyalAudioEngine::getChannelBassCutQ(int ch) const noexcept
+{
+    return (ch >= 0 && ch < channelCount) ? channels[static_cast<size_t>(ch)].bassCutQ.load(std::memory_order_relaxed) : 0.70f;
+}
+
 void RoyalAudioEngine::setChannelAgcEnabled(int ch, bool enabled) noexcept
 {
     if (ch < 0 || ch >= channelCount) return;
@@ -471,6 +520,11 @@ void RoyalAudioEngine::updateChannelCoefficients(int chIdx) noexcept
     const float lpf = static_cast<float>(juce::jlimit(1000.0, sr * 0.45, static_cast<double>(ch.lpfHz.load(std::memory_order_relaxed))));
     const auto hpfCoeff = juce::dsp::IIR::ArrayCoefficients<float>::makeHighPass(sr, hpf, 0.7071f);
     const auto lpfCoeff = juce::dsp::IIR::ArrayCoefficients<float>::makeLowPass(sr, lpf, 0.7071f);
+    const float bcFreq = static_cast<float>(juce::jlimit(40.0, sr * 0.2, static_cast<double>(ch.bassCutFreqHz.load(std::memory_order_relaxed))));
+    const float bcDb = juce::jlimit(-18.0f, 0.0f, ch.bassCutDb.load(std::memory_order_relaxed));
+    const float bcQ = juce::jlimit(0.40f, 2.00f, ch.bassCutQ.load(std::memory_order_relaxed));
+    const auto bcCoeff = juce::dsp::IIR::ArrayCoefficients<float>::makeLowShelf(
+        sr, bcFreq, bcQ, juce::Decibels::decibelsToGain(bcDb));
 
     for (int s = 0; s < 2; ++s)
     {
@@ -478,6 +532,8 @@ void RoyalAudioEngine::updateChannelCoefficients(int chIdx) noexcept
             *ch.hpfFilters[static_cast<size_t>(s)].coefficients = hpfCoeff;
         if (ch.lpfFilters[static_cast<size_t>(s)].coefficients != nullptr)
             *ch.lpfFilters[static_cast<size_t>(s)].coefficients = lpfCoeff;
+        if (ch.bassCutFilters[static_cast<size_t>(s)].coefficients != nullptr)
+            *ch.bassCutFilters[static_cast<size_t>(s)].coefficients = bcCoeff;
     }
 }
 
@@ -620,6 +676,9 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
                     ch.hpfFilters[static_cast<size_t>(s)].process(ctx);
                 if (lpfOn)
                     ch.lpfFilters[static_cast<size_t>(s)].process(ctx);
+                if (cIdx != 1 && ch.bassCutEnabled.load(std::memory_order_relaxed)
+                    && ch.bassCutDb.load(std::memory_order_relaxed) < -0.05f)
+                    ch.bassCutFilters[static_cast<size_t>(s)].process(ctx);
                 for (int b = 0; b < bandCount; ++b)
                     ch.filters[static_cast<size_t>(s)][static_cast<size_t>(b)].process(ctx);
             }

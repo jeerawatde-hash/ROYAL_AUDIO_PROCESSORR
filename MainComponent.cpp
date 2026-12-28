@@ -186,7 +186,7 @@ private:
 
 MainComponent::MainComponent()
 {
-    setSize(1380, 920);
+    setSize(1380, 964);
     setWantsKeyboardFocus(true);
 
     juce::PropertiesFile::Options options;
@@ -231,7 +231,7 @@ MainComponent::MainComponent()
              &deviceButton, &remoteButton, &trayButton, &delPresetButton,
              &saveButton, &loadButton, &abButton, &copyAbButton, &undoButton,
              &flatButton, &bypassButton, &scanButton,
-             &preSpecButton, &postSpecButton, &subButton, &agcButton, &mbButton })
+             &preSpecButton, &postSpecButton, &subButton, &bassCutButton, &agcButton, &mbButton })
     {
         b->addListener(this);
         addAndMakeVisible(b);
@@ -307,6 +307,13 @@ MainComponent::MainComponent()
     setupHSlider(mbLowLabel, "LOW <180", mbLowSlider, -36.0, 0.0, 0.5, -18.0, " dB", 54);
     setupHSlider(mbMidLabel, "MID", mbMidSlider, -36.0, 0.0, 0.5, -18.0, " dB", 54);
     setupHSlider(mbHighLabel, "HIGH >3.5k", mbHighSlider, -36.0, 0.0, 0.5, -18.0, " dB", 54);
+
+    setupHSlider(bassCutFreqLabel, "FREQ", bassCutFreqSlider, 40.0, 180.0, 1.0, 95.0, " Hz", 58);
+    setupHSlider(bassCutDbLabel, "CUT", bassCutDbSlider, -18.0, 0.0, 0.1, -3.0, " dB", 58);
+    setupHSlider(bassCutQLabel, "SLOPE Q", bassCutQSlider, 0.40, 2.00, 0.05, 0.70, "", 52);
+    bassCutFreqSlider.setColour(juce::Slider::thumbColourId, juce::Colour(0xff2dd4bf));
+    bassCutDbSlider.setColour(juce::Slider::thumbColourId, juce::Colour(0xff2dd4bf));
+    bassCutQSlider.setColour(juce::Slider::thumbColourId, juce::Colour(0xff2dd4bf));
 
     setupHSlider(outVolLabel, "OUT VOL", outputVolSlider, -36.0, 12.0, 0.1, 0.0, " dB", 58);
     setupHSlider(masterLabel, "MASTER", masterGain, -24.0, 12.0, 0.1, -3.0, " dB", 58);
@@ -645,6 +652,9 @@ void MainComponent::loadChannelToUi(int ch)
 
     hpfSlider.setValue(engine.getChannelHighPassHz(ch), juce::dontSendNotification);
     lpfSlider.setValue(engine.getChannelLowPassHz(ch), juce::dontSendNotification);
+    bassCutFreqSlider.setValue(engine.getChannelBassCutFreqHz(ch), juce::dontSendNotification);
+    bassCutDbSlider.setValue(engine.getChannelBassCutDb(ch), juce::dontSendNotification);
+    bassCutQSlider.setValue(engine.getChannelBassCutQ(ch), juce::dontSendNotification);
     agcTargetSlider.setValue(engine.getChannelAgcTargetDb(ch), juce::dontSendNotification);
     agcBoostSlider.setValue(engine.getChannelAgcMaxBoostDb(ch), juce::dontSendNotification);
 
@@ -698,6 +708,23 @@ void MainComponent::updateDynamicsButtonStyles()
 {
     static constexpr const char* kShortNames[channelCount] = { "YT", "MIC", "LINE" };
     const bool agcOn = engine.isChannelAgcEnabled(activeChannel);
+    const bool isMic = (activeChannel == 1);
+    const bool bcOn = !isMic && engine.isChannelBassCutEnabled(activeChannel);
+    bassCutButton.setEnabled(!isMic);
+    bassCutFreqSlider.setEnabled(!isMic);
+    bassCutDbSlider.setEnabled(!isMic);
+    bassCutQSlider.setEnabled(!isMic);
+    if (isMic)
+    {
+        bassCutButton.setButtonText("MIC: BASS CUT N/A");
+        bassCutButton.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff0f172a));
+    }
+    else
+    {
+        bassCutButton.setButtonText(juce::String(kShortNames[activeChannel]) + (bcOn ? " BASS CUT: ON" : " BASS CUT: OFF"));
+        bassCutButton.setColour(juce::TextButton::buttonColourId, bcOn ? juce::Colour(0xff0d9488) : juce::Colour(0xff1e293b));
+    }
+
     const bool subOn = engine.isSubsonicEnabled();
     const bool mbOn = engine.isMultibandEnabled();
     subButton.setButtonText(subOn ? "SUB: ON" : "SUB: OFF");
@@ -772,6 +799,15 @@ void MainComponent::updateStatusLabel()
     }
     if (engine.isSubsonicEnabled())
         text += "  |  SUB: " + juce::String(juce::roundToInt(engine.getSubsonicHz())) + "Hz";
+    for (int ch = 0; ch < channelCount; ++ch)
+    {
+        if (ch != 1 && engine.isChannelBassCutEnabled(ch))
+        {
+            text += "  |  BC[" + juce::String(kShortAgc[ch]) + "]: "
+                    + juce::String(engine.getChannelBassCutDb(ch), 1) + "dB@"
+                    + juce::String(juce::roundToInt(engine.getChannelBassCutFreqHz(ch))) + "Hz";
+        }
+    }
     if (grDb < -0.2f)
         text += "  |  LIM: " + juce::String(grDb, 1) + " dB";
 
@@ -801,6 +837,13 @@ void MainComponent::updateEqCurve()
     const bool subOn = engine.isSubsonicEnabled();
     const float subVal = static_cast<float>(subSlider.getValue());
     const auto subCoeff = juce::dsp::IIR::ArrayCoefficients<float>::makeHighPass(sr, subVal, 0.7071f);
+    const bool bcOn = (activeChannel != 1 && engine.isChannelBassCutEnabled(activeChannel)
+                       && static_cast<float>(bassCutDbSlider.getValue()) < -0.05f);
+    const auto bcCoeff = juce::dsp::IIR::ArrayCoefficients<float>::makeLowShelf(
+        sr,
+        static_cast<float>(bassCutFreqSlider.getValue()),
+        static_cast<float>(bassCutQSlider.getValue()),
+        juce::Decibels::decibelsToGain(static_cast<float>(bassCutDbSlider.getValue())));
     const auto hpfCoeff = juce::dsp::IIR::ArrayCoefficients<float>::makeHighPass(sr, hpfVal, 0.7071f);
     const auto lpfCoeff = juce::dsp::IIR::ArrayCoefficients<float>::makeLowPass(sr, lpfVal, 0.7071f);
 
@@ -818,6 +861,7 @@ void MainComponent::updateEqCurve()
         if (subOn) { const double sm = biquadMagSq(subCoeff, omega); magSq *= sm * sm; }
         if (hpfOn) magSq *= biquadMagSq(hpfCoeff, omega);
         if (lpfOn) magSq *= biquadMagSq(lpfCoeff, omega);
+        if (bcOn) magSq *= biquadMagSq(bcCoeff, omega);
         for (int b = 0; b < RoyalAudioEngine::bandCount; ++b)
             magSq *= biquadMagSq(coeffs[static_cast<size_t>(b)], omega);
 
@@ -848,6 +892,10 @@ MainComponent::Snapshot MainComponent::captureSnapshot() const
     s.agcEnabled = engine.isChannelAgcEnabled(activeChannel);
     s.agcTargetDb = agcTargetSlider.getValue();
     s.agcMaxBoostDb = agcBoostSlider.getValue();
+    s.bassCutEnabled = engine.isChannelBassCutEnabled(activeChannel);
+    s.bassCutFreqHz = bassCutFreqSlider.getValue();
+    s.bassCutDb = bassCutDbSlider.getValue();
+    s.bassCutQ = bassCutQSlider.getValue();
     for (int i = 0; i < RoyalAudioEngine::bandCount; ++i)
         s.bands[static_cast<size_t>(i)] = bands[static_cast<size_t>(i)].getValue();
     for (int i = 0; i < effectCount; ++i)
@@ -872,6 +920,10 @@ void MainComponent::applySnapshot(const Snapshot& s, bool pushUndoFirst)
     engine.setChannelAgcEnabled(ch, s.agcEnabled);
     engine.setChannelAgcTargetDb(ch, static_cast<float>(s.agcTargetDb));
     engine.setChannelAgcMaxBoostDb(ch, static_cast<float>(s.agcMaxBoostDb));
+    engine.setChannelBassCutEnabled(ch, s.bassCutEnabled);
+    engine.setChannelBassCutFreqHz(ch, static_cast<float>(s.bassCutFreqHz));
+    engine.setChannelBassCutDb(ch, static_cast<float>(s.bassCutDb));
+    engine.setChannelBassCutQ(ch, static_cast<float>(s.bassCutQ));
     for (int i = 0; i < RoyalAudioEngine::bandCount; ++i)
         engine.setChannelBandGain(ch, i, static_cast<float>(s.bands[static_cast<size_t>(i)]));
     for (int i = 0; i < effectCount; ++i)
@@ -1051,6 +1103,10 @@ void MainComponent::saveSettings()
         cXml->setAttribute("agcEnabled", engine.isChannelAgcEnabled(ch));
         cXml->setAttribute("agcTargetDb", engine.getChannelAgcTargetDb(ch));
         cXml->setAttribute("agcMaxBoostDb", engine.getChannelAgcMaxBoostDb(ch));
+        cXml->setAttribute("bassCutEnabled", engine.isChannelBassCutEnabled(ch));
+        cXml->setAttribute("bassCutFreqHz", engine.getChannelBassCutFreqHz(ch));
+        cXml->setAttribute("bassCutDb", engine.getChannelBassCutDb(ch));
+        cXml->setAttribute("bassCutQ", engine.getChannelBassCutQ(ch));
 
         auto* eq = new juce::XmlElement("EQ");
         for (int b = 0; b < RoyalAudioEngine::bandCount; ++b)
@@ -1143,6 +1199,10 @@ void MainComponent::restoreSettings()
         engine.setChannelAgcEnabled(ch, cXml->getBoolAttribute("agcEnabled", xml->getBoolAttribute("agcEnabled", false)));
         engine.setChannelAgcTargetDb(ch, static_cast<float>(juce::jlimit(-24.0, -6.0, cXml->getDoubleAttribute("agcTargetDb", xml->getDoubleAttribute("agcTargetDb", -14.0)))));
         engine.setChannelAgcMaxBoostDb(ch, static_cast<float>(juce::jlimit(0.0, 12.0, cXml->getDoubleAttribute("agcMaxBoostDb", xml->getDoubleAttribute("agcMaxBoostDb", 6.0)))));
+        engine.setChannelBassCutEnabled(ch, cXml->getBoolAttribute("bassCutEnabled", false));
+        engine.setChannelBassCutFreqHz(ch, static_cast<float>(juce::jlimit(40.0, 180.0, cXml->getDoubleAttribute("bassCutFreqHz", 95.0))));
+        engine.setChannelBassCutDb(ch, static_cast<float>(juce::jlimit(-18.0, 0.0, cXml->getDoubleAttribute("bassCutDb", -3.0))));
+        engine.setChannelBassCutQ(ch, static_cast<float>(juce::jlimit(0.40, 2.00, cXml->getDoubleAttribute("bassCutQ", 0.70))));
 
         if (auto* eq = cXml->getChildByName("EQ"))
             for (auto* b = eq->getFirstChildElement(); b != nullptr; b = b->getNextElement())
@@ -1289,6 +1349,10 @@ juce::String MainComponent::buildRemoteStateJson() const
     obj->setProperty("input", engine.getChannelVolumeDb(activeChannel));
     obj->setProperty("subOn", engine.isSubsonicEnabled());
     obj->setProperty("subHz", subSlider.getValue());
+    obj->setProperty("bcOn", engine.isChannelBassCutEnabled(activeChannel));
+    obj->setProperty("bcFreq", bassCutFreqSlider.getValue());
+    obj->setProperty("bcDb", bassCutDbSlider.getValue());
+    obj->setProperty("bcQ", bassCutQSlider.getValue());
     obj->setProperty("hpf", hpfSlider.getValue());
     obj->setProperty("lpf", lpfSlider.getValue());
     obj->setProperty("agcOn", engine.isChannelAgcEnabled(activeChannel));
@@ -1362,6 +1426,17 @@ void MainComponent::handleRemoteCommand(const juce::String& key, const juce::Str
         return;
     }
     if (key == "subhz") { subSlider.setValue(juce::jlimit(15.0, 60.0, value.getDoubleValue()), juce::sendNotificationSync); return; }
+    if (key == "bcon")
+    {
+        engine.setChannelBassCutEnabled(activeChannel, value == "1" || value == "true");
+        updateDynamicsButtonStyles();
+        updateEqCurve();
+        saveSettings();
+        return;
+    }
+    if (key == "bcfreq") { bassCutFreqSlider.setValue(juce::jlimit(40.0, 180.0, value.getDoubleValue()), juce::sendNotificationSync); return; }
+    if (key == "bcdb") { bassCutDbSlider.setValue(juce::jlimit(-18.0, 0.0, value.getDoubleValue()), juce::sendNotificationSync); return; }
+    if (key == "bcq") { bassCutQSlider.setValue(juce::jlimit(0.40, 2.00, value.getDoubleValue()), juce::sendNotificationSync); return; }
     if (key == "hpf") { hpfSlider.setValue(juce::jlimit(20.0, 200.0, value.getDoubleValue()), juce::sendNotificationSync); return; }
     if (key == "lpf") { lpfSlider.setValue(juce::jlimit(4000.0, 20000.0, value.getDoubleValue()), juce::sendNotificationSync); return; }
     if (key == "agc")
@@ -1425,6 +1500,7 @@ void MainComponent::paint(juce::Graphics& g)
     panel(16.0f, 68.0f, pw, 344.0f);  // EQ Panel
     panel(16.0f, 418.0f, pw, 124.0f); // Effects 5x2 Panel
     panel(16.0f, 548.0f, pw, 42.0f);  // AGC + 3-Band Strip
+    panel(16.0f, 596.0f, pw, 40.0f);  // Precision Bass Cut (YT / LINE IN only)
 
     // Interactive EQ Curve behind sliders
     {
@@ -1461,7 +1537,7 @@ void MainComponent::paint(juce::Graphics& g)
 
     // Spectrum (left) + Output L/R Meter (right)
     const int meterW = 220;
-    const int specY = 622;
+    const int specY = 666;
     const int specH = 132;
     const int specW = getWidth() - 32 - meterW - 10;
     panel(16.0f, static_cast<float>(specY), static_cast<float>(specW), static_cast<float>(specH));
@@ -1518,7 +1594,7 @@ void MainComponent::paint(juce::Graphics& g)
     drawOutMeter(mx + meterW - 38 - 46, "R", meterR, meterHoldR, engine.isClippedR());
 
     // Bottom Mixer Panel (BELOW Spectrum!)
-    panel(16.0f, 762.0f, pw, 146.0f);
+    panel(16.0f, 806.0f, pw, 146.0f);
 
     // Draw live channel signal bars inside each input channel strip
     for (int ch = 0; ch < channelCount; ++ch)
@@ -1614,17 +1690,28 @@ void MainComponent::resized()
     mbHighLabel.setBounds(dx, dy + 2, 66, 22);   dx += 66;
     mbHighSlider.setBounds(dx, dy + 1, juce::jmax(110, getWidth() - 28 - dx), 24);
 
-    // Spectrum + Output Meter titles
+    // Precision Bass Cut Strip (YOUTUBE & LINE IN only: y=596..636)
+    int bx = 26;
+    const int bcy = 603;
+    bassCutButton.setBounds(bx, bcy, 150, 26);          bx += 160;
+    bassCutFreqLabel.setBounds(bx, bcy + 2, 40, 22);    bx += 42;
+    bassCutFreqSlider.setBounds(bx, bcy + 1, 290, 24);  bx += 304;
+    bassCutDbLabel.setBounds(bx, bcy + 2, 32, 22);      bx += 34;
+    bassCutDbSlider.setBounds(bx, bcy + 1, 310, 24);    bx += 324;
+    bassCutQLabel.setBounds(bx, bcy + 2, 60, 22);       bx += 62;
+    bassCutQSlider.setBounds(bx, bcy + 1, juce::jmax(160, getWidth() - 28 - bx), 24);
+
+    // Spectrum + Output Meter titles (+44px)
     const int meterW = 220;
     const int specW = getWidth() - 32 - meterW - 10;
-    spectrumTitle.setBounds(22, 597, 114, 22);
-    preSpecButton.setBounds(138, 597, 50, 22);
-    postSpecButton.setBounds(192, 597, 54, 22);
-    meterTitle.setBounds(16 + specW + 12, 597, meterW, 22);
+    spectrumTitle.setBounds(22, 641, 114, 22);
+    preSpecButton.setBounds(138, 641, 50, 22);
+    postSpecButton.setBounds(192, 641, 54, 22);
+    meterTitle.setBounds(16 + specW + 12, 641, meterW, 22);
 
-    // Bottom Mixer Strip (BELOW Spectrum: y=762..908)
-    mixerTitle.setBounds(26, 768, 280, 18);
-    scanButton.setBounds(26, 796, 82, 92);
+    // Bottom Mixer Strip (BELOW Spectrum: y=806..952)
+    mixerTitle.setBounds(26, 812, 280, 18);
+    scanButton.setBounds(26, 840, 82, 92);
 
     const int chStartX = 122;
     const int outBlockW = 290;
@@ -1635,18 +1722,18 @@ void MainComponent::resized()
     {
         const int x = chStartX + ch * chW;
         const int w = chW - 14;
-        mixChLabels[static_cast<size_t>(ch)].setBounds(x, 792, w - 38, 22);
-        mixMuteButtons[static_cast<size_t>(ch)].setBounds(x + w - 34, 792, 32, 22);
-        mixDeviceBoxes[static_cast<size_t>(ch)].setBounds(x, 818, w, 24);
-        mixVolSliders[static_cast<size_t>(ch)].setBounds(x, 848, w, 26);
+        mixChLabels[static_cast<size_t>(ch)].setBounds(x, 836, w - 38, 22);
+        mixMuteButtons[static_cast<size_t>(ch)].setBounds(x + w - 34, 836, 32, 22);
+        mixDeviceBoxes[static_cast<size_t>(ch)].setBounds(x, 862, w, 24);
+        mixVolSliders[static_cast<size_t>(ch)].setBounds(x, 892, w, 26);
     }
 
     // Output Volume + Master Volume on right side of Mixer strip
     const int ox = getWidth() - outBlockW - 24;
-    outVolLabel.setBounds(ox, 804, 62, 24);
-    outputVolSlider.setBounds(ox + 64, 804, outBlockW - 64, 26);
-    masterLabel.setBounds(ox, 846, 62, 24);
-    masterGain.setBounds(ox + 64, 846, outBlockW - 64, 26);
+    outVolLabel.setBounds(ox, 848, 62, 24);
+    outputVolSlider.setBounds(ox + 64, 848, outBlockW - 64, 26);
+    masterLabel.setBounds(ox, 890, 62, 24);
+    masterGain.setBounds(ox + 64, 890, outBlockW - 64, 26);
 }
 
 void MainComponent::mouseDown(const juce::MouseEvent& e)
@@ -1715,7 +1802,10 @@ void MainComponent::sliderValueChanged(juce::Slider* s)
     if (s == &mbLowSlider)      { engine.setMultibandThreshDb(0, static_cast<float>(s->getValue())); return; }
     if (s == &mbMidSlider)      { engine.setMultibandThreshDb(1, static_cast<float>(s->getValue())); return; }
     if (s == &mbHighSlider)     { engine.setMultibandThreshDb(2, static_cast<float>(s->getValue())); return; }
-    if (s == &subSlider)        { engine.setSubsonicHz(static_cast<float>(s->getValue())); updateEqCurve(); return; }
+    if (s == &subSlider)         { engine.setSubsonicHz(static_cast<float>(s->getValue())); updateEqCurve(); return; }
+    if (s == &bassCutFreqSlider) { engine.setChannelBassCutFreqHz(activeChannel, static_cast<float>(s->getValue())); updateEqCurve(); return; }
+    if (s == &bassCutDbSlider)   { engine.setChannelBassCutDb(activeChannel, static_cast<float>(s->getValue())); updateEqCurve(); return; }
+    if (s == &bassCutQSlider)    { engine.setChannelBassCutQ(activeChannel, static_cast<float>(s->getValue())); updateEqCurve(); return; }
     if (s == &hpfSlider)        { engine.setChannelHighPassHz(activeChannel, static_cast<float>(s->getValue())); updateEqCurve(); return; }
     if (s == &lpfSlider)        { engine.setChannelLowPassHz(activeChannel, static_cast<float>(s->getValue())); updateEqCurve(); return; }
 
@@ -1777,6 +1867,16 @@ void MainComponent::buttonClicked(juce::Button* b)
     else if (b == &undoButton)      performUndo();
     else if (b == &preSpecButton)   { engine.setSpectrumPost(false); updateSpectrumButtonStyles(); saveSettings(); }
     else if (b == &postSpecButton)  { engine.setSpectrumPost(true);  updateSpectrumButtonStyles(); saveSettings(); }
+    else if (b == &bassCutButton)
+    {
+        if (activeChannel != 1)
+        {
+            engine.setChannelBassCutEnabled(activeChannel, !engine.isChannelBassCutEnabled(activeChannel));
+            updateDynamicsButtonStyles();
+            updateEqCurve();
+            saveSettings();
+        }
+    }
     else if (b == &subButton)
     {
         engine.setSubsonicEnabled(!engine.isSubsonicEnabled());
