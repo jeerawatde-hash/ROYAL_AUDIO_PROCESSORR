@@ -606,7 +606,8 @@ private:
 
     juce::String buildMobileHtml() const
     {
-        juce::String html = R"HTML(<!DOCTYPE html>
+        juce::String html;
+        html += R"HTML(<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -747,7 +748,8 @@ input[type=range]{width:100%;height:26px;accent-color:#38bdf8;margin:0}
     <input type="range" id="bcdb" min="-18" max="0" step="0.1" style="accent-color:#14b8a6" oninput="onSlider('bcdb',this.value)">
   </div>
   <div class="sl-row">
-    <div class="sl-top"><span>SLOPE Q</span><span class="sl-val" id="vBcQ" style="color:#2dd4bf">0.70</span></div>
+)HTML";
+        html += R"HTML(    <div class="sl-top"><span>SLOPE Q</span><span class="sl-val" id="vBcQ" style="color:#2dd4bf">0.70</span></div>
     <input type="range" id="bcq" min="0.4" max="2.0" step="0.05" style="accent-color:#14b8a6" oninput="onSlider('bcq',this.value)">
   </div>
 </div>
@@ -952,7 +954,8 @@ function poll(){
       if(bbc){
         bbc.disabled = (ac === 1);
         bbc.textContent = (ac === 1) ? "MIC: BASS CUT N/A" : ((CH_SHORT[ac]||"") + (bcOn ? " BASS CUT: ON" : " BASS CUT: OFF"));
-        bbc.className = "btn" + ((ac !== 1 && bcOn) ? " agc-on" : "");
+)HTML";
+        html += R"HTML(        bbc.className = "btn" + ((ac !== 1 && bcOn) ? " agc-on" : "");
       }
 
       subOn = !!s.subOn;
