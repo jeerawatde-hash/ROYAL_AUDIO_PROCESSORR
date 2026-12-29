@@ -117,7 +117,13 @@ public:
     {
         GateThreshold, CompressorThreshold, CompressorRatio, ReverbMix,
         DelayMix, DelayTimeMs, StereoWidth, ExciterAmount, LimiterCeiling, ReverbSize,
+        DelayFeedback, DelayFilterHz, DelayDuck, ReverbPreDelayMs, ReverbDamp, DelayPingPong,
         ParameterCount
+    };
+
+    enum FxModule
+    {
+        FxGate = 0, FxComp, FxReverb, FxDelay, FxWidth, FxExciter, FxLimiter, FxModuleCount
     };
 
     RoyalAudioEngine();
@@ -184,6 +190,21 @@ public:
     void setSpectrumPost(bool post) noexcept;
     bool isSpectrumPost() const noexcept;
 
+    void setChannelFxEnabled(int ch, int fxIdx, bool enabled) noexcept;
+    bool isChannelFxEnabled(int ch, int fxIdx) const noexcept;
+
+    void setImagerWidth(int band, float w) noexcept;
+    float getImagerWidth(int band) const noexcept;
+    void setMultibandRatio(float r) noexcept;
+    float getMultibandRatio() const noexcept;
+    void setMultibandAttackMs(float ms) noexcept;
+    float getMultibandAttackMs() const noexcept;
+    void setMultibandReleaseMs(float ms) noexcept;
+    float getMultibandReleaseMs() const noexcept;
+    void setCrossoverHz(int idx, float hz) noexcept;
+    float getCrossoverHz(int idx) const noexcept;
+    float getShortTermLufs() const noexcept;
+
     void setChannelBassCutEnabled(int ch, bool enabled) noexcept;
     bool isChannelBassCutEnabled(int ch) const noexcept;
     void setChannelBassCutFreqHz(int ch, float hz) noexcept;
@@ -247,6 +268,7 @@ private:
         std::atomic<bool> coeffsDirty { true };
         std::array<std::atomic<float>, bandCount> bandGains {};
         std::array<std::atomic<float>, ParameterCount> params {};
+        std::array<std::atomic<bool>, FxModuleCount> fxEnabled {};
 
         std::array<std::array<juce::dsp::IIR::Filter<float>, bandCount>, 2> filters;
         std::array<juce::dsp::IIR::Filter<float>, 2> hpfFilters;
@@ -257,6 +279,10 @@ private:
         juce::Reverb::Parameters reverbParams;
         std::vector<float> delayL, delayR;
         size_t delayWrite = 0;
+        std::array<float, 2> delayLpState { 0.0f, 0.0f };
+        float delayDuckEnv = 0.0f;
+        std::vector<float> revPreL, revPreR;
+        size_t revPreWrite = 0;
         std::array<float, 2> gateEnv { 0.0f, 0.0f };
         std::array<float, 2> compEnv { 0.0f, 0.0f };
         std::array<float, 2> exciterLow { 0.0f, 0.0f };
@@ -297,6 +323,14 @@ private:
     // Per-channel AGC lives inside ChannelDsp
     std::atomic<bool> multibandEnabled { false };
     std::array<std::atomic<float>, 3> multibandThreshDb {};
+    std::array<std::atomic<float>, 3> imagerWidths {};
+    std::atomic<float> mbRatio { 3.0f };
+    std::atomic<float> mbAttackMs { 15.0f };
+    std::atomic<float> mbReleaseMs { 160.0f };
+    std::array<std::atomic<float>, 2> xoverHz {};
+    std::atomic<bool> xoverDirty { true };
+    std::atomic<float> shortTermLufs { -60.0f };
+    float lufsMeanSq = 0.0f;
 
     std::atomic<float> limiterGainReductionDb { 0.0f };
     std::atomic<float> peakL { 0.0f };

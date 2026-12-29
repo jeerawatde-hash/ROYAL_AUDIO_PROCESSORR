@@ -22,9 +22,14 @@ RoyalAudioEngine::RoyalAudioEngine()
         s.store(0.0f, std::memory_order_relaxed);
     for (auto& t : multibandThreshDb)
         t.store(-18.0f, std::memory_order_relaxed);
+    for (auto& w : imagerWidths)
+        w.store(1.0f, std::memory_order_relaxed);
+    xoverHz[0].store(180.0f, std::memory_order_relaxed);
+    xoverHz[1].store(3500.0f, std::memory_order_relaxed);
 
     const float defaults[ParameterCount] = {
-        -90.0f, -18.0f, 1.0f, 0.0f, 0.0f, 250.0f, 1.0f, 0.0f, -1.0f, 0.35f
+        -90.0f, -18.0f, 1.0f, 0.0f, 0.0f, 250.0f, 1.0f, 0.0f, -1.0f, 0.35f,
+        0.22f, 6500.0f, 0.0f, 15.0f, 0.55f, 0.0f
     };
 
     for (int c = 0; c < channelCount; ++c)
@@ -41,6 +46,8 @@ RoyalAudioEngine::RoyalAudioEngine()
             g.store(0.0f, std::memory_order_relaxed);
         for (int i = 0; i < ParameterCount; ++i)
             ch.params[static_cast<size_t>(i)].store(defaults[i], std::memory_order_relaxed);
+        for (int i = 0; i < FxModuleCount; ++i)
+            ch.fxEnabled[static_cast<size_t>(i)].store(true, std::memory_order_relaxed);
 
         ch.reverbParams.roomSize = 0.35f;
         ch.reverbParams.damping = 0.66f;
@@ -115,8 +122,14 @@ void RoyalAudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device)
             ch.bassCutFilters[static_cast<size_t>(s)].reset();
             ch.bassCutFilters[static_cast<size_t>(s)].prepare(spec);
         }
+        const size_t maxPre = static_cast<size_t>(sampleRate * 0.15) + 16;
         ch.delayL.assign(maxDelay, 0.0f);
         ch.delayR.assign(maxDelay, 0.0f);
+        ch.delayLpState = { 0.0f, 0.0f };
+        ch.delayDuckEnv = 0.0f;
+        ch.revPreL.assign(maxPre, 0.0f);
+        ch.revPreR.assign(maxPre, 0.0f);
+        ch.revPreWrite = 0;
         updateChannelCoefficients(c);
         ch.coeffsDirty.store(false, std::memory_order_release);
     }
@@ -166,6 +179,11 @@ void RoyalAudioEngine::clearProcessingStateOnAudioThread() noexcept
         std::fill(ch.delayL.begin(), ch.delayL.end(), 0.0f);
         std::fill(ch.delayR.begin(), ch.delayR.end(), 0.0f);
         ch.delayWrite = 0;
+        ch.delayLpState = { 0.0f, 0.0f };
+        ch.delayDuckEnv = 0.0f;
+        std::fill(ch.revPreL.begin(), ch.revPreL.end(), 0.0f);
+        std::fill(ch.revPreR.begin(), ch.revPreR.end(), 0.0f);
+        ch.revPreWrite = 0;
         ch.gateEnv = { 0.0f, 0.0f };
         ch.compEnv = { 0.0f, 0.0f };
         ch.exciterLow = { 0.0f, 0.0f };
@@ -193,6 +211,8 @@ void RoyalAudioEngine::clearProcessingStateOnAudioThread() noexcept
     // Per-channel AGC reset handled in channel loop above
     limiterGain = 1.0f;
     limiterGainReductionDb.store(0.0f, std::memory_order_relaxed);
+    lufsMeanSq = 0.0f;
+    shortTermLufs.store(-60.0f, std::memory_order_relaxed);
     peakL.store(0.0f, std::memory_order_relaxed);
     peakR.store(0.0f, std::memory_order_relaxed);
 
@@ -352,6 +372,48 @@ void RoyalAudioEngine::setBypass(bool v) noexcept { bypass.store(v, std::memory_
 bool RoyalAudioEngine::isBypassed() const noexcept { return bypass.load(std::memory_order_relaxed); }
 void RoyalAudioEngine::setSpectrumPost(bool post) noexcept { postSpectrum.store(post, std::memory_order_relaxed); }
 bool RoyalAudioEngine::isSpectrumPost() const noexcept { return postSpectrum.load(std::memory_order_relaxed); }
+
+void RoyalAudioEngine::setChannelFxEnabled(int ch, int fxIdx, bool enabled) noexcept
+{
+    if (ch >= 0 && ch < channelCount && fxIdx >= 0 && fxIdx < FxModuleCount)
+        channels[static_cast<size_t>(ch)].fxEnabled[static_cast<size_t>(fxIdx)].store(enabled, std::memory_order_relaxed);
+}
+bool RoyalAudioEngine::isChannelFxEnabled(int ch, int fxIdx) const noexcept
+{
+    return (ch >= 0 && ch < channelCount && fxIdx >= 0 && fxIdx < FxModuleCount)
+               ? channels[static_cast<size_t>(ch)].fxEnabled[static_cast<size_t>(fxIdx)].load(std::memory_order_relaxed)
+               : true;
+}
+void RoyalAudioEngine::setImagerWidth(int band, float w) noexcept
+{
+    if (band >= 0 && band < 3)
+        imagerWidths[static_cast<size_t>(band)].store(juce::jlimit(0.0f, 2.0f, w), std::memory_order_relaxed);
+}
+float RoyalAudioEngine::getImagerWidth(int band) const noexcept
+{
+    return (band >= 0 && band < 3) ? imagerWidths[static_cast<size_t>(band)].load(std::memory_order_relaxed) : 1.0f;
+}
+void RoyalAudioEngine::setMultibandRatio(float r) noexcept { mbRatio.store(juce::jlimit(1.0f, 12.0f, r), std::memory_order_relaxed); }
+float RoyalAudioEngine::getMultibandRatio() const noexcept { return mbRatio.load(std::memory_order_relaxed); }
+void RoyalAudioEngine::setMultibandAttackMs(float ms) noexcept { mbAttackMs.store(juce::jlimit(1.0f, 100.0f, ms), std::memory_order_relaxed); }
+float RoyalAudioEngine::getMultibandAttackMs() const noexcept { return mbAttackMs.load(std::memory_order_relaxed); }
+void RoyalAudioEngine::setMultibandReleaseMs(float ms) noexcept { mbReleaseMs.store(juce::jlimit(30.0f, 600.0f, ms), std::memory_order_relaxed); }
+float RoyalAudioEngine::getMultibandReleaseMs() const noexcept { return mbReleaseMs.load(std::memory_order_relaxed); }
+void RoyalAudioEngine::setCrossoverHz(int idx, float hz) noexcept
+{
+    if (idx == 0)
+        xoverHz[0].store(juce::jlimit(80.0f, 400.0f, hz), std::memory_order_relaxed);
+    else if (idx == 1)
+        xoverHz[1].store(juce::jlimit(1500.0f, 8000.0f, hz), std::memory_order_relaxed);
+    else
+        return;
+    xoverDirty.store(true, std::memory_order_release);
+}
+float RoyalAudioEngine::getCrossoverHz(int idx) const noexcept
+{
+    return (idx >= 0 && idx < 2) ? xoverHz[static_cast<size_t>(idx)].load(std::memory_order_relaxed) : (idx == 0 ? 180.0f : 3500.0f);
+}
+float RoyalAudioEngine::getShortTermLufs() const noexcept { return shortTermLufs.load(std::memory_order_relaxed); }
 
 void RoyalAudioEngine::setChannelBassCutEnabled(int ch, bool enabled) noexcept
 {
@@ -540,8 +602,8 @@ void RoyalAudioEngine::updateChannelCoefficients(int chIdx) noexcept
 void RoyalAudioEngine::updateCrossoverCoefficients() noexcept
 {
     const double sr = sampleRate > 0.0 ? sampleRate : 48000.0;
-    const float xoLow = static_cast<float>(juce::jlimit(60.0, sr * 0.2, 180.0));
-    const float xoHigh = static_cast<float>(juce::jlimit(800.0, sr * 0.4, 3500.0));
+    const float xoLow = static_cast<float>(juce::jlimit(60.0, sr * 0.2, static_cast<double>(xoverHz[0].load(std::memory_order_relaxed))));
+    const float xoHigh = static_cast<float>(juce::jlimit(800.0, sr * 0.4, static_cast<double>(xoverHz[1].load(std::memory_order_relaxed))));
     const auto lpL = juce::dsp::IIR::ArrayCoefficients<float>::makeLowPass(sr, xoLow, 0.70710678f);
     const auto hpL = juce::dsp::IIR::ArrayCoefficients<float>::makeHighPass(sr, xoLow, 0.70710678f);
     const auto lpH = juce::dsp::IIR::ArrayCoefficients<float>::makeLowPass(sr, xoHigh, 0.70710678f);
@@ -694,13 +756,23 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
             const float delayMs = ch.params[DelayTimeMs].load(std::memory_order_relaxed);
             const float width = ch.params[StereoWidth].load(std::memory_order_relaxed);
             const float exciter = ch.params[ExciterAmount].load(std::memory_order_relaxed);
+            const float dlyFb = juce::jlimit(0.0f, 0.85f, ch.params[DelayFeedback].load(std::memory_order_relaxed));
+            const float dlyCutHz = juce::jlimit(1000.0f, 12000.0f, ch.params[DelayFilterHz].load(std::memory_order_relaxed));
+            const float dlyDuck = juce::jlimit(0.0f, 1.0f, ch.params[DelayDuck].load(std::memory_order_relaxed));
+            const float revPreMs = juce::jlimit(0.0f, 120.0f, ch.params[ReverbPreDelayMs].load(std::memory_order_relaxed));
+            const float revDamp = juce::jlimit(0.05f, 0.95f, ch.params[ReverbDamp].load(std::memory_order_relaxed));
+            const bool dlyPingPong = (ch.params[DelayPingPong].load(std::memory_order_relaxed) >= 0.5f);
+            const float dlyLpCoeff = std::exp(-2.0f * pi * dlyCutHz / sr);
+            const float duckAtk = std::exp(-1.0f / (0.008f * sr));
+            const float duckRel = std::exp(-1.0f / (0.280f * sr));
             const float gateThreshold = juce::Decibels::decibelsToGain(gateDb);
 
-            const bool gateOn = (gateDb > -89.0f);
-            const bool compOn = (ratio > 1.01f);
-            const bool exciterOn = (exciter > 0.001f);
-            const bool widthOn = (std::abs(width - 1.0f) > 1.0e-3f);
-            const bool delayOn = (!ch.delayL.empty() && delMix > 0.001f);
+            const bool gateOn = ch.fxEnabled[FxGate].load(std::memory_order_relaxed) && (gateDb > -89.0f);
+            const bool compOn = ch.fxEnabled[FxComp].load(std::memory_order_relaxed) && (ratio > 1.01f);
+            const bool exciterOn = ch.fxEnabled[FxExciter].load(std::memory_order_relaxed) && (exciter > 0.001f);
+            const bool widthOn = ch.fxEnabled[FxWidth].load(std::memory_order_relaxed) && (std::abs(width - 1.0f) > 1.0e-3f);
+            const bool delayOn = ch.fxEnabled[FxDelay].load(std::memory_order_relaxed) && (!ch.delayL.empty() && delMix > 0.001f);
+            const bool revOn = ch.fxEnabled[FxReverb].load(std::memory_order_relaxed) && (revMix > 0.001f);
 
             const size_t delaySamples = ch.delayL.size() > 1
                 ? juce::jlimit(static_cast<size_t>(1), ch.delayL.size() - 1, static_cast<size_t>(sr * delayMs / 1000.0f))
@@ -769,12 +841,35 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
                     if (delayOn)
                     {
                         const size_t read = (ch.delayWrite + ch.delayL.size() - delaySamples) % ch.delayL.size();
-                        const float dl = ch.delayL[read];
-                        const float dr = ch.delayR[read];
-                        ch.delayL[ch.delayWrite] = l + dl * 0.22f;
-                        ch.delayR[ch.delayWrite] = r + dr * 0.22f;
-                        l = l * (1.0f - delMix) + dl * delMix;
-                        r = r * (1.0f - delMix) + dr * delMix;
+                        ch.delayLpState[0] = dlyLpCoeff * ch.delayLpState[0] + (1.0f - dlyLpCoeff) * ch.delayL[read];
+                        ch.delayLpState[1] = dlyLpCoeff * ch.delayLpState[1] + (1.0f - dlyLpCoeff) * ch.delayR[read];
+                        const float dl = ch.delayLpState[0];
+                        const float dr = ch.delayLpState[1];
+
+                        if (dlyPingPong)
+                        {
+                            const float monoIn = 0.5f * (l + r);
+                            ch.delayL[ch.delayWrite] = monoIn + dr * dlyFb;
+                            ch.delayR[ch.delayWrite] = dl * dlyFb;
+                        }
+                        else
+                        {
+                            ch.delayL[ch.delayWrite] = l + dl * dlyFb;
+                            ch.delayR[ch.delayWrite] = r + dr * dlyFb;
+                        }
+
+                        float wetScale = delMix;
+                        if (dlyDuck > 0.001f)
+                        {
+                            const float inPk = juce::jmax(std::abs(l), std::abs(r));
+                            const float dc = (inPk > ch.delayDuckEnv) ? duckAtk : duckRel;
+                            ch.delayDuckEnv = dc * ch.delayDuckEnv + (1.0f - dc) * inPk;
+                            const float duckAmt = juce::jlimit(0.0f, 1.0f, ch.delayDuckEnv * 4.0f * dlyDuck);
+                            wetScale *= (1.0f - duckAmt * 0.85f);
+                        }
+
+                        l = l * (1.0f - wetScale) + dl * wetScale;
+                        r = r * (1.0f - wetScale) + dr * wetScale;
                         if (++ch.delayWrite >= ch.delayL.size())
                             ch.delayWrite = 0;
                     }
@@ -784,12 +879,30 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
                 }
             }
 
-            if (revMix > 0.001f)
+            if (revOn)
             {
+                if (!ch.revPreL.empty() && revPreMs > 0.5f)
+                {
+                    const size_t preSmp = juce::jlimit(static_cast<size_t>(1), ch.revPreL.size() - 1,
+                                                       static_cast<size_t>(sr * revPreMs / 1000.0f));
+                    for (int i = 0; i < safeN; ++i)
+                    {
+                        const size_t idx = static_cast<size_t>(i);
+                        const float inL = scratchL[idx];
+                        const float inR = scratchR[idx];
+                        const size_t rIdx = (ch.revPreWrite + ch.revPreL.size() - preSmp) % ch.revPreL.size();
+                        scratchL[idx] = ch.revPreL[rIdx];
+                        scratchR[idx] = ch.revPreR[rIdx];
+                        ch.revPreL[ch.revPreWrite] = inL;
+                        ch.revPreR[ch.revPreWrite] = inR;
+                        if (++ch.revPreWrite >= ch.revPreL.size())
+                            ch.revPreWrite = 0;
+                    }
+                }
                 // JUCE Reverb applies an internal dryScaleFactor of 2.0 (+6 dB),
                 // so 0.5f produces true unity (0 dB) dry gain with no drop at 0.00.
                 ch.reverbParams.roomSize = revSize;
-                ch.reverbParams.damping = 0.5f + (1.0f - revSize) * 0.25f;
+                ch.reverbParams.damping = revDamp;
                 ch.reverbParams.wetLevel = revMix;
                 ch.reverbParams.dryLevel = 0.5f * (1.0f - revMix * 0.25f);
                 ch.reverb.setParameters(ch.reverbParams);
@@ -878,7 +991,20 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
             }
         }
 
-        if (multibandEnabled.load(std::memory_order_relaxed))
+        if (xoverDirty.exchange(false, std::memory_order_acq_rel))
+            updateCrossoverCoefficients();
+
+        const bool mbOn = multibandEnabled.load(std::memory_order_relaxed);
+        const std::array<float, 3> imgW = {
+            imagerWidths[0].load(std::memory_order_relaxed),
+            imagerWidths[1].load(std::memory_order_relaxed),
+            imagerWidths[2].load(std::memory_order_relaxed)
+        };
+        const bool imgOn = (std::abs(imgW[0] - 1.0f) > 0.01f
+                            || std::abs(imgW[1] - 1.0f) > 0.01f
+                            || std::abs(imgW[2] - 1.0f) > 0.01f);
+
+        if (mbOn || imgOn)
         {
             const std::array<float, 3> thrDb = {
                 multibandThreshDb[0].load(std::memory_order_relaxed),
@@ -890,16 +1016,18 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
                 juce::Decibels::decibelsToGain(thrDb[1]),
                 juce::Decibels::decibelsToGain(thrDb[2])
             };
-            static constexpr std::array<float, 3> ratios = { 3.0f, 2.8f, 2.8f };
+            const float userRatio = juce::jlimit(1.0f, 12.0f, mbRatio.load(std::memory_order_relaxed));
+            const float userAtkS = juce::jlimit(0.001f, 0.100f, mbAttackMs.load(std::memory_order_relaxed) * 0.001f);
+            const float userRelS = juce::jlimit(0.030f, 0.600f, mbReleaseMs.load(std::memory_order_relaxed) * 0.001f);
             const std::array<float, 3> atk = {
-                std::exp(-1.0f / (0.020f * sr)),
-                std::exp(-1.0f / (0.010f * sr)),
-                std::exp(-1.0f / (0.006f * sr))
+                std::exp(-1.0f / (userAtkS * 1.25f * sr)),
+                std::exp(-1.0f / (userAtkS * sr)),
+                std::exp(-1.0f / (userAtkS * 0.70f * sr))
             };
             const std::array<float, 3> rel = {
-                std::exp(-1.0f / (0.180f * sr)),
-                std::exp(-1.0f / (0.130f * sr)),
-                std::exp(-1.0f / (0.100f * sr))
+                std::exp(-1.0f / (userRelS * 1.15f * sr)),
+                std::exp(-1.0f / (userRelS * sr)),
+                std::exp(-1.0f / (userRelS * 0.80f * sr))
             };
 
             for (int i = 0; i < n; ++i)
@@ -929,21 +1057,38 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
                 for (int b = 0; b < 3; ++b)
                 {
                     const size_t bi = static_cast<size_t>(b);
-                    const float peak = juce::jmax(std::abs(bandL[b]), std::abs(bandR[b]));
-                    const float c = (peak > mbEnv[bi]) ? atk[bi] : rel[bi];
-                    mbEnv[bi] = c * mbEnv[bi] + (1.0f - c) * peak;
+                    float bl = bandL[b];
+                    float br = bandR[b];
 
-                    float targetG = 1.0f;
-                    if (mbEnv[bi] > thrLin[bi])
+                    if (mbOn)
                     {
-                        const float envDb = juce::Decibels::gainToDecibels(mbEnv[bi], -60.0f);
-                        const float over = envDb - thrDb[bi];
-                        const float redDb = over - (over / ratios[bi]);
-                        targetG = juce::Decibels::decibelsToGain(-redDb);
+                        const float peak = juce::jmax(std::abs(bl), std::abs(br));
+                        const float c = (peak > mbEnv[bi]) ? atk[bi] : rel[bi];
+                        mbEnv[bi] = c * mbEnv[bi] + (1.0f - c) * peak;
+
+                        float targetG = 1.0f;
+                        if (mbEnv[bi] > thrLin[bi])
+                        {
+                            const float envDb = juce::Decibels::gainToDecibels(mbEnv[bi], -60.0f);
+                            const float over = envDb - thrDb[bi];
+                            const float redDb = over - (over / userRatio);
+                            targetG = juce::Decibels::decibelsToGain(-redDb);
+                        }
+                        mbGain[bi] = 0.90f * mbGain[bi] + 0.10f * targetG;
+                        bl *= mbGain[bi];
+                        br *= mbGain[bi];
                     }
-                    mbGain[bi] = 0.90f * mbGain[bi] + 0.10f * targetG;
-                    sumL += bandL[b] * mbGain[bi];
-                    sumR += bandR[b] * mbGain[bi];
+
+                    if (imgOn && std::abs(imgW[bi] - 1.0f) > 0.01f)
+                    {
+                        const float m = 0.5f * (bl + br);
+                        const float sd = 0.5f * (bl - br) * imgW[bi];
+                        bl = m + sd;
+                        br = m - sd;
+                    }
+
+                    sumL += bl;
+                    sumR += br;
                 }
                 mixL[i] = sumL;
                 if (mixR != mixL)
@@ -968,7 +1113,7 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
         if (std::abs(l) >= 0.999f) clipL.store(true, std::memory_order_relaxed);
         if (std::abs(r) >= 0.999f) clipR.store(true, std::memory_order_relaxed);
 
-        if (!bp)
+        if (!bp && channels[static_cast<size_t>(activeEditChannel.load(std::memory_order_relaxed))].fxEnabled[FxLimiter].load(std::memory_order_relaxed))
         {
             const float peak = juce::jmax(std::abs(l), std::abs(r));
             const float target = peak > limit ? limit / juce::jmax(peak, 1.0e-9f) : 1.0f;
@@ -990,7 +1135,11 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
 
         blkL = juce::jmax(blkL, std::abs(l));
         blkR = juce::jmax(blkR, std::abs(r));
+        const float pwr = 0.5f * (l * l + r * r);
+        lufsMeanSq = 0.99993f * lufsMeanSq + 0.00007f * pwr;
     }
+    const float lufsVal = (lufsMeanSq > 1.0e-7f) ? (-0.691f + 10.0f * std::log10(lufsMeanSq)) : -60.0f;
+    shortTermLufs.store(juce::jlimit(-60.0f, 0.0f, lufsVal), std::memory_order_relaxed);
 
     const float grDb = (!bp && blockMinGain < 0.9999f)
                            ? juce::Decibels::gainToDecibels(blockMinGain, -60.0f)

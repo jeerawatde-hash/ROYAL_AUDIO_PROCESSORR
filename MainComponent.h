@@ -20,7 +20,8 @@ public:
     bool keyPressed(const juce::KeyPress&) override;
 
 private:
-    static constexpr int effectCount = 10;
+    static constexpr int effectCount = 15;
+    static constexpr int fxModCount = RoyalAudioEngine::FxModuleCount;
     static constexpr int channelCount = RoyalAudioEngine::channelCount;
     static constexpr int builtinPresetCount = 9;
     static constexpr int userPresetIdBase = 100;
@@ -152,6 +153,12 @@ private:
     juce::Slider subSlider, hpfSlider, lpfSlider;
     juce::Slider bassCutFreqSlider, bassCutDbSlider, bassCutQSlider;
     juce::Slider agcTargetSlider, agcBoostSlider, mbLowSlider, mbMidSlider, mbHighSlider;
+
+    // V2.5.0 Individual Effect Power Buttons + Ping-Pong + Imager / MB Pro Strip
+    std::array<juce::TextButton, fxModCount> fxPowerButtons;
+    juce::TextButton pingPongButton { "PING-PONG" };
+    juce::Label imgLabels[3], mbRatioLabel, mbAtkLabel, mbRelLabel, xLoLabel, xHiLabel;
+    juce::Slider imgSliders[3], mbRatioSlider, mbAtkSlider, mbRelSlider, xLoSlider, xHiSlider;
 
     std::array<juce::Slider, RoyalAudioEngine::bandCount> bands;
     std::array<juce::Label, RoyalAudioEngine::bandCount> bandLabels;

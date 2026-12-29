@@ -6,16 +6,20 @@ namespace
 const char* effectNames[] = {
     "NOISE GATE (dB)", "COMP THRESH (dB)", "COMP RATIO",
     "REVERB MIX", "DELAY MIX", "DELAY TIME (ms)",
-    "STEREO WIDTH", "EXCITER", "LIMITER CEILING (dB)", "REVERB SIZE"
+    "STEREO WIDTH", "EXCITER", "LIMITER CEILING (dB)", "REVERB SIZE",
+    "DLY FEEDBACK", "DLY FILTER (Hz)", "DLY DUCK", "REV PREDELAY (ms)", "REV DAMP"
 };
+const char* fxPowerNames[] = { "GATE", "COMP", "REV", "DLY", "WIDTH", "EXC", "LIM" };
 const double ranges[][3] = {
-    { -90.0, -20.0, 1.0 }, { -60.0, 0.0, 0.5 }, { 1.0, 20.0, 0.1 },
-    { 0.0, 0.8, 0.01 },    { 0.0, 0.8, 0.01 },  { 50.0, 1000.0, 1.0 },
-    { 0.0, 2.0, 0.01 },    { 0.0, 1.0, 0.01 },  { -12.0, -0.1, 0.1 },
-    { 0.05, 0.95, 0.01 }
+    { -90.0, -20.0, 1.0 }, { -60.0, 0.0, 0.5 },   { 1.0, 20.0, 0.1 },
+    { 0.0, 0.8, 0.01 },    { 0.0, 0.8, 0.01 },    { 50.0, 1000.0, 1.0 },
+    { 0.0, 2.0, 0.01 },    { 0.0, 1.0, 0.01 },    { -12.0, -0.1, 0.1 },
+    { 0.05, 0.95, 0.01 },  { 0.0, 0.85, 0.01 },   { 1000.0, 12000.0, 50.0 },
+    { 0.0, 1.0, 0.01 },    { 0.0, 120.0, 1.0 },   { 0.05, 0.95, 0.01 }
 };
 const double defaults[] = {
-    -90.0, -18.0, 1.0, 0.0, 0.0, 250.0, 1.0, 0.0, -1.0, 0.35
+    -90.0, -18.0, 1.0, 0.0, 0.0, 250.0, 1.0, 0.0, -1.0, 0.35,
+    0.22, 6500.0, 0.0, 15.0, 0.55
 };
 constexpr double twoPi = 6.28318530717958647692;
 
@@ -186,7 +190,7 @@ private:
 
 MainComponent::MainComponent()
 {
-    setSize(1380, 964);
+    setSize(1380, 1052);
     setWantsKeyboardFocus(true);
 
     juce::PropertiesFile::Options options;
@@ -231,7 +235,7 @@ MainComponent::MainComponent()
              &deviceButton, &remoteButton, &trayButton, &delPresetButton,
              &saveButton, &loadButton, &abButton, &copyAbButton, &undoButton,
              &flatButton, &bypassButton, &scanButton,
-             &preSpecButton, &postSpecButton, &subButton, &bassCutButton, &agcButton, &mbButton })
+             &preSpecButton, &postSpecButton, &subButton, &bassCutButton, &agcButton, &mbButton, &pingPongButton })
     {
         b->addListener(this);
         addAndMakeVisible(b);
@@ -314,6 +318,25 @@ MainComponent::MainComponent()
     bassCutFreqSlider.setColour(juce::Slider::thumbColourId, juce::Colour(0xff2dd4bf));
     bassCutDbSlider.setColour(juce::Slider::thumbColourId, juce::Colour(0xff2dd4bf));
     bassCutQSlider.setColour(juce::Slider::thumbColourId, juce::Colour(0xff2dd4bf));
+
+    for (int i = 0; i < fxModCount; ++i)
+    {
+        auto& pb = fxPowerButtons[static_cast<size_t>(i)];
+        pb.setButtonText(fxPowerNames[i]);
+        pb.addListener(this);
+        addAndMakeVisible(pb);
+    }
+
+    setupHSlider(imgLabels[0], "IMG L", imgSliders[0], 0.0, 2.0, 0.05, 1.0, "", 42);
+    setupHSlider(imgLabels[1], "M", imgSliders[1], 0.0, 2.0, 0.05, 1.0, "", 42);
+    setupHSlider(imgLabels[2], "H", imgSliders[2], 0.0, 2.0, 0.05, 1.0, "", 42);
+    setupHSlider(mbRatioLabel, "MB RAT", mbRatioSlider, 1.0, 12.0, 0.1, 3.0, "", 42);
+    setupHSlider(mbAtkLabel, "ATK", mbAtkSlider, 1.0, 100.0, 1.0, 15.0, "ms", 46);
+    setupHSlider(mbRelLabel, "REL", mbRelSlider, 30.0, 600.0, 5.0, 160.0, "ms", 48);
+    setupHSlider(xLoLabel, "XLO", xLoSlider, 80.0, 400.0, 5.0, 180.0, "", 44);
+    setupHSlider(xHiLabel, "XHI", xHiSlider, 1500.0, 8000.0, 50.0, 3500.0, "", 48);
+    for (int i = 0; i < 3; ++i)
+        imgSliders[i].setColour(juce::Slider::thumbColourId, juce::Colour(0xffa78bfa));
 
     setupHSlider(outVolLabel, "OUT VOL", outputVolSlider, -36.0, 12.0, 0.1, 0.0, " dB", 58);
     setupHSlider(masterLabel, "MASTER", masterGain, -24.0, 12.0, 0.1, -3.0, " dB", 58);
@@ -726,6 +749,17 @@ void MainComponent::updateDynamicsButtonStyles()
     }
 
     const bool subOn = engine.isSubsonicEnabled();
+    for (int i = 0; i < fxModCount; ++i)
+    {
+        const bool on = engine.isChannelFxEnabled(activeChannel, i);
+        auto& pb = fxPowerButtons[static_cast<size_t>(i)];
+        pb.setColour(juce::TextButton::buttonColourId, on ? juce::Colour(0xff059669) : juce::Colour(0xff334155));
+        pb.setColour(juce::TextButton::textColourOffId, on ? juce::Colours::white : juce::Colour(0xff94a3b8));
+    }
+    const bool ppOn = engine.getChannelParameter(activeChannel, RoyalAudioEngine::DelayPingPong) >= 0.5f;
+    pingPongButton.setColour(juce::TextButton::buttonColourId, ppOn ? juce::Colour(0xff7c3aed) : juce::Colour(0xff1e293b));
+    pingPongButton.setColour(juce::TextButton::textColourOffId, ppOn ? juce::Colours::white : juce::Colour(0xffcbd5e1));
+
     const bool mbOn = engine.isMultibandEnabled();
     subButton.setButtonText(subOn ? "SUB: ON" : "SUB: OFF");
     subButton.setColour(juce::TextButton::buttonColourId, subOn ? juce::Colour(0xffd97706) : juce::Colour(0xff1e293b));
@@ -785,7 +819,8 @@ void MainComponent::updateStatusLabel()
     juce::String text = "MIXER READY  |  "
                         + chTag(0, "YT") + "  " + chTag(1, "MIC") + "  " + chTag(2, "LINE")
                         + "  |  OUT: " + outStr
-                        + "  |  " + juce::String(sr) + " Hz / " + juce::String(buf) + " smp";
+                        + "  |  " + juce::String(sr) + " Hz / " + juce::String(buf) + " smp"
+                        + " (" + juce::String(sr > 0 ? (1000.0 * buf / sr) : 0.0, 1) + " ms)";
 
     static constexpr const char* kShortAgc[channelCount] = { "YT", "MIC", "LINE" };
     for (int ch = 0; ch < channelCount; ++ch)
@@ -1082,6 +1117,14 @@ void MainComponent::saveSettings()
     root.setAttribute("mbLowDb", mbLowSlider.getValue());
     root.setAttribute("mbMidDb", mbMidSlider.getValue());
     root.setAttribute("mbHighDb", mbHighSlider.getValue());
+    root.setAttribute("imgLow", imgSliders[0].getValue());
+    root.setAttribute("imgMid", imgSliders[1].getValue());
+    root.setAttribute("imgHigh", imgSliders[2].getValue());
+    root.setAttribute("mbRatio", mbRatioSlider.getValue());
+    root.setAttribute("mbAtk", mbAtkSlider.getValue());
+    root.setAttribute("mbRel", mbRelSlider.getValue());
+    root.setAttribute("xoverLow", xLoSlider.getValue());
+    root.setAttribute("xoverHigh", xHiSlider.getValue());
 
     juce::AudioDeviceManager::AudioDeviceSetup outSetup;
     deviceManager.getAudioDeviceSetup(outSetup);
@@ -1107,6 +1150,9 @@ void MainComponent::saveSettings()
         cXml->setAttribute("bassCutFreqHz", engine.getChannelBassCutFreqHz(ch));
         cXml->setAttribute("bassCutDb", engine.getChannelBassCutDb(ch));
         cXml->setAttribute("bassCutQ", engine.getChannelBassCutQ(ch));
+        cXml->setAttribute("delayPingPong", engine.getChannelParameter(ch, RoyalAudioEngine::DelayPingPong) >= 0.5f);
+        for (int m = 0; m < fxModCount; ++m)
+            cXml->setAttribute("fxOn" + juce::String(m), engine.isChannelFxEnabled(ch, m));
 
         auto* eq = new juce::XmlElement("EQ");
         for (int b = 0; b < RoyalAudioEngine::bandCount; ++b)
@@ -1170,6 +1216,20 @@ void MainComponent::restoreSettings()
     engine.setMultibandThreshDb(0, static_cast<float>(mbLowSlider.getValue()));
     engine.setMultibandThreshDb(1, static_cast<float>(mbMidSlider.getValue()));
     engine.setMultibandThreshDb(2, static_cast<float>(mbHighSlider.getValue()));
+    imgSliders[0].setValue(juce::jlimit(0.0, 2.0, xml->getDoubleAttribute("imgLow", 1.0)), juce::dontSendNotification);
+    imgSliders[1].setValue(juce::jlimit(0.0, 2.0, xml->getDoubleAttribute("imgMid", 1.0)), juce::dontSendNotification);
+    imgSliders[2].setValue(juce::jlimit(0.0, 2.0, xml->getDoubleAttribute("imgHigh", 1.0)), juce::dontSendNotification);
+    mbRatioSlider.setValue(juce::jlimit(1.0, 12.0, xml->getDoubleAttribute("mbRatio", 3.0)), juce::dontSendNotification);
+    mbAtkSlider.setValue(juce::jlimit(1.0, 100.0, xml->getDoubleAttribute("mbAtk", 15.0)), juce::dontSendNotification);
+    mbRelSlider.setValue(juce::jlimit(30.0, 600.0, xml->getDoubleAttribute("mbRel", 160.0)), juce::dontSendNotification);
+    xLoSlider.setValue(juce::jlimit(80.0, 400.0, xml->getDoubleAttribute("xoverLow", 180.0)), juce::dontSendNotification);
+    xHiSlider.setValue(juce::jlimit(1500.0, 8000.0, xml->getDoubleAttribute("xoverHigh", 3500.0)), juce::dontSendNotification);
+    for (int i = 0; i < 3; ++i) engine.setImagerWidth(i, static_cast<float>(imgSliders[i].getValue()));
+    engine.setMultibandRatio(static_cast<float>(mbRatioSlider.getValue()));
+    engine.setMultibandAttackMs(static_cast<float>(mbAtkSlider.getValue()));
+    engine.setMultibandReleaseMs(static_cast<float>(mbRelSlider.getValue()));
+    engine.setCrossoverHz(0, static_cast<float>(xLoSlider.getValue()));
+    engine.setCrossoverHz(1, static_cast<float>(xHiSlider.getValue()));
 
     if (auto* outDev = xml->getChildByName("OUTPUT_DEVICE"))
     {
@@ -1203,6 +1263,9 @@ void MainComponent::restoreSettings()
         engine.setChannelBassCutFreqHz(ch, static_cast<float>(juce::jlimit(40.0, 180.0, cXml->getDoubleAttribute("bassCutFreqHz", 95.0))));
         engine.setChannelBassCutDb(ch, static_cast<float>(juce::jlimit(-18.0, 0.0, cXml->getDoubleAttribute("bassCutDb", -3.0))));
         engine.setChannelBassCutQ(ch, static_cast<float>(juce::jlimit(0.40, 2.00, cXml->getDoubleAttribute("bassCutQ", 0.70))));
+        engine.setChannelParameter(ch, RoyalAudioEngine::DelayPingPong, cXml->getBoolAttribute("delayPingPong", false) ? 1.0f : 0.0f);
+        for (int m = 0; m < fxModCount; ++m)
+            engine.setChannelFxEnabled(ch, m, cXml->getBoolAttribute("fxOn" + juce::String(m), true));
 
         if (auto* eq = cXml->getChildByName("EQ"))
             for (auto* b = eq->getFirstChildElement(); b != nullptr; b = b->getNextElement())
@@ -1353,6 +1416,13 @@ juce::String MainComponent::buildRemoteStateJson() const
     obj->setProperty("bcFreq", bassCutFreqSlider.getValue());
     obj->setProperty("bcDb", bassCutDbSlider.getValue());
     obj->setProperty("bcQ", bassCutQSlider.getValue());
+    obj->setProperty("lufs", engine.getShortTermLufs());
+    obj->setProperty("grDb", engine.getLimiterGainReductionDb());
+    obj->setProperty("pingPong", engine.getChannelParameter(activeChannel, RoyalAudioEngine::DelayPingPong) >= 0.5f);
+    juce::Array<juce::var> fxOnArr;
+    for (int i = 0; i < fxModCount; ++i)
+        fxOnArr.add(engine.isChannelFxEnabled(activeChannel, i));
+    obj->setProperty("fxOn", fxOnArr);
     obj->setProperty("hpf", hpfSlider.getValue());
     obj->setProperty("lpf", lpfSlider.getValue());
     obj->setProperty("agcOn", engine.isChannelAgcEnabled(activeChannel));
@@ -1437,6 +1507,24 @@ void MainComponent::handleRemoteCommand(const juce::String& key, const juce::Str
     if (key == "bcfreq") { bassCutFreqSlider.setValue(juce::jlimit(40.0, 180.0, value.getDoubleValue()), juce::sendNotificationSync); return; }
     if (key == "bcdb") { bassCutDbSlider.setValue(juce::jlimit(-18.0, 0.0, value.getDoubleValue()), juce::sendNotificationSync); return; }
     if (key == "bcq") { bassCutQSlider.setValue(juce::jlimit(0.40, 2.00, value.getDoubleValue()), juce::sendNotificationSync); return; }
+    if (key == "pp")
+    {
+        engine.setChannelParameter(activeChannel, RoyalAudioEngine::DelayPingPong, (value == "1" || value == "true") ? 1.0f : 0.0f);
+        updateDynamicsButtonStyles();
+        saveSettings();
+        return;
+    }
+    if (key.startsWith("fxon"))
+    {
+        const int idx = key.substring(4).getIntValue();
+        if (idx >= 0 && idx < fxModCount)
+        {
+            engine.setChannelFxEnabled(activeChannel, idx, value == "1" || value == "true");
+            updateDynamicsButtonStyles();
+            saveSettings();
+        }
+        return;
+    }
     if (key == "hpf") { hpfSlider.setValue(juce::jlimit(20.0, 200.0, value.getDoubleValue()), juce::sendNotificationSync); return; }
     if (key == "lpf") { lpfSlider.setValue(juce::jlimit(4000.0, 20000.0, value.getDoubleValue()), juce::sendNotificationSync); return; }
     if (key == "agc")
@@ -1498,9 +1586,10 @@ void MainComponent::paint(juce::Graphics& g)
 
     const float pw = static_cast<float>(getWidth() - 32);
     panel(16.0f, 68.0f, pw, 344.0f);  // EQ Panel
-    panel(16.0f, 418.0f, pw, 124.0f); // Effects 5x2 Panel
-    panel(16.0f, 548.0f, pw, 42.0f);  // AGC + 3-Band Strip
-    panel(16.0f, 596.0f, pw, 40.0f);  // Precision Bass Cut (YT / LINE IN only)
+    panel(16.0f, 418.0f, pw, 170.0f); // Effects 5x3 Panel + Power Buttons
+    panel(16.0f, 594.0f, pw, 42.0f);  // AGC + 3-Band Strip
+    panel(16.0f, 642.0f, pw, 40.0f);  // Precision Bass Cut (YT / LINE IN only)
+    panel(16.0f, 688.0f, pw, 40.0f);  // Multi-Band Imager & 3-Band Pro Strip
 
     // Interactive EQ Curve behind sliders
     {
@@ -1536,8 +1625,8 @@ void MainComponent::paint(juce::Graphics& g)
     }
 
     // Spectrum (left) + Output L/R Meter (right)
-    const int meterW = 220;
-    const int specY = 666;
+    const int meterW = 260;
+    const int specY = 756;
     const int specH = 132;
     const int specW = getWidth() - 32 - meterW - 10;
     panel(16.0f, static_cast<float>(specY), static_cast<float>(specW), static_cast<float>(specH));
@@ -1590,11 +1679,47 @@ void MainComponent::paint(juce::Graphics& g)
         g.setFont(juce::Font(juce::FontOptions(10.0f, juce::Font::bold)));
         g.drawText(juce::String(lbl) + " " + (db <= -59.5f ? "-inf" : juce::String(db, 1)), x - 12, barTop + barH + 3, barW + 24, 16, juce::Justification::centred);
     };
-    drawOutMeter(mx + 38, "L", meterL, meterHoldL, engine.isClippedL());
-    drawOutMeter(mx + meterW - 38 - 46, "R", meterR, meterHoldR, engine.isClippedR());
+    drawOutMeter(mx + 14, "L", meterL, meterHoldL, engine.isClippedL());
+    drawOutMeter(mx + 70, "R", meterR, meterHoldR, engine.isClippedR());
+
+    // Orange Gain Reduction (GR) Bar + Live Short-Term LUFS Readout
+    {
+        const int gx = mx + 132, barW = 34, barTop = specY + 28, barH = specH - 52;
+        const float grDb = juce::jlimit(-24.0f, 0.0f, engine.getLimiterGainReductionDb());
+        g.setColour(juce::Colour(0xff1e293b));
+        g.fillRoundedRectangle(static_cast<float>(gx), static_cast<float>(specY + 8), static_cast<float>(barW), 16.0f, 3.0f);
+        g.setColour(juce::Colour(0xfff59e0b));
+        g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
+        g.drawText("GR", gx, specY + 8, barW, 16, juce::Justification::centred);
+        g.setColour(juce::Colour(0xff0f172a));
+        g.fillRoundedRectangle(static_cast<float>(gx), static_cast<float>(barTop), static_cast<float>(barW), static_cast<float>(barH), 4.0f);
+        const float grNorm = juce::jlimit(0.0f, 1.0f, std::abs(grDb) / 18.0f);
+        if (grNorm > 0.01f)
+        {
+            g.setColour(juce::Colour(0xfff97316));
+            g.fillRoundedRectangle(static_cast<float>(gx + 3), static_cast<float>(barTop),
+                                   static_cast<float>(barW - 6), grNorm * static_cast<float>(barH), 2.0f);
+        }
+        g.setColour(juce::Colour(0xfffde68a));
+        g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
+        g.drawText(juce::String(grDb, 1), gx - 6, barTop + barH + 3, barW + 12, 16, juce::Justification::centred);
+
+        const float lufs = engine.getShortTermLufs();
+        const int lx = mx + 174, lw = meterW - 186;
+        g.setColour(juce::Colour(0xff0f172a));
+        g.fillRoundedRectangle(static_cast<float>(lx), static_cast<float>(specY + 28), static_cast<float>(lw), 66.0f, 6.0f);
+        g.setColour(juce::Colour(0xff334155));
+        g.drawRoundedRectangle(static_cast<float>(lx), static_cast<float>(specY + 28), static_cast<float>(lw), 66.0f, 6.0f, 1.0f);
+        g.setColour(juce::Colour(0xff94a3b8));
+        g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
+        g.drawText("LUFS", lx, specY + 34, lw, 14, juce::Justification::centred);
+        g.setColour(lufs > -10.0f ? juce::Colour(0xfff87171) : juce::Colour(0xff38bdf8));
+        g.setFont(juce::Font(juce::FontOptions(17.0f, juce::Font::bold)));
+        g.drawText(lufs <= -59.0f ? "-inf" : juce::String(lufs, 1), lx, specY + 52, lw, 30, juce::Justification::centred);
+    }
 
     // Bottom Mixer Panel (BELOW Spectrum!)
-    panel(16.0f, 806.0f, pw, 146.0f);
+    panel(16.0f, 896.0f, pw, 144.0f);
 
     // Draw live channel signal bars inside each input channel strip
     for (int ch = 0; ch < channelCount; ++ch)
@@ -1663,20 +1788,28 @@ void MainComponent::resized()
         bandLabels[static_cast<size_t>(i)].setBounds(x, top + 284, w, 16);
     }
 
-    // Effects 5x2 grid
-    effectsTitle.setBounds(26, 424, getWidth() - 52, 18);
+    // Effects 5x3 grid + Individual Module Power Buttons + Ping-Pong
+    effectsTitle.setBounds(26, 424, 340, 20);
+    int px = getWidth() - 26 - (fxModCount * 54) - 86;
+    for (int i = 0; i < fxModCount; ++i)
+    {
+        fxPowerButtons[static_cast<size_t>(i)].setBounds(px, 422, 50, 22);
+        px += 54;
+    }
+    pingPongButton.setBounds(px + 2, 422, 84, 22);
+
     const int cols = 5, cw = (getWidth() - 62) / cols;
     for (int i = 0; i < effectCount; ++i)
     {
         const int row = i / cols, col = i % cols;
-        const int x = 26 + col * cw, y = 446 + row * 46;
+        const int x = 26 + col * cw, y = 448 + row * 46;
         effectLabels[static_cast<size_t>(i)].setBounds(x, y, cw, 15);
         effectSliders[static_cast<size_t>(i)].setBounds(x, y + 16, cw - 12, 24);
     }
 
-    // AGC & 3-Band strip
+    // AGC & 3-Band strip (y=594..636)
     int dx = 26;
-    const int dy = 556;
+    const int dy = 602;
     agcButton.setBounds(dx, dy, 96, 26);         dx += 104;
     agcTargetLabel.setBounds(dx, dy + 2, 50, 22); dx += 50;
     agcTargetSlider.setBounds(dx, dy + 1, 128, 24); dx += 136;
@@ -1690,9 +1823,9 @@ void MainComponent::resized()
     mbHighLabel.setBounds(dx, dy + 2, 66, 22);   dx += 66;
     mbHighSlider.setBounds(dx, dy + 1, juce::jmax(110, getWidth() - 28 - dx), 24);
 
-    // Precision Bass Cut Strip (YOUTUBE & LINE IN only: y=596..636)
+    // Precision Bass Cut Strip (YOUTUBE & LINE IN only: y=642..682)
     int bx = 26;
-    const int bcy = 603;
+    const int bcy = 649;
     bassCutButton.setBounds(bx, bcy, 150, 26);          bx += 160;
     bassCutFreqLabel.setBounds(bx, bcy + 2, 40, 22);    bx += 42;
     bassCutFreqSlider.setBounds(bx, bcy + 1, 290, 24);  bx += 304;
@@ -1701,17 +1834,37 @@ void MainComponent::resized()
     bassCutQLabel.setBounds(bx, bcy + 2, 60, 22);       bx += 62;
     bassCutQSlider.setBounds(bx, bcy + 1, juce::jmax(160, getWidth() - 28 - bx), 24);
 
-    // Spectrum + Output Meter titles (+44px)
-    const int meterW = 220;
-    const int specW = getWidth() - 32 - meterW - 10;
-    spectrumTitle.setBounds(22, 641, 114, 22);
-    preSpecButton.setBounds(138, 641, 50, 22);
-    postSpecButton.setBounds(192, 641, 54, 22);
-    meterTitle.setBounds(16 + specW + 12, 641, meterW, 22);
+    // Multi-Band Imager & 3-Band Pro Strip (y=688..728)
+    int ix = 26;
+    const int iy = 696;
+    imgLabels[0].setBounds(ix, iy + 2, 44, 22);  ix += 44;
+    imgSliders[0].setBounds(ix, iy + 1, 118, 24); ix += 124;
+    imgLabels[1].setBounds(ix, iy + 2, 18, 22);  ix += 18;
+    imgSliders[1].setBounds(ix, iy + 1, 118, 24); ix += 124;
+    imgLabels[2].setBounds(ix, iy + 2, 18, 22);  ix += 18;
+    imgSliders[2].setBounds(ix, iy + 1, 118, 24); ix += 130;
+    mbRatioLabel.setBounds(ix, iy + 2, 52, 22);  ix += 52;
+    mbRatioSlider.setBounds(ix, iy + 1, 116, 24); ix += 122;
+    mbAtkLabel.setBounds(ix, iy + 2, 32, 22);    ix += 32;
+    mbAtkSlider.setBounds(ix, iy + 1, 120, 24);  ix += 126;
+    mbRelLabel.setBounds(ix, iy + 2, 30, 22);    ix += 30;
+    mbRelSlider.setBounds(ix, iy + 1, 122, 24);  ix += 128;
+    xLoLabel.setBounds(ix, iy + 2, 30, 22);      ix += 30;
+    xLoSlider.setBounds(ix, iy + 1, 114, 24);    ix += 120;
+    xHiLabel.setBounds(ix, iy + 2, 28, 22);      ix += 28;
+    xHiSlider.setBounds(ix, iy + 1, juce::jmax(100, getWidth() - 28 - ix), 24);
 
-    // Bottom Mixer Strip (BELOW Spectrum: y=806..952)
-    mixerTitle.setBounds(26, 812, 280, 18);
-    scanButton.setBounds(26, 840, 82, 92);
+    // Spectrum + Output L/R/GR/LUFS Meter titles
+    const int meterW = 260;
+    const int specW = getWidth() - 32 - meterW - 10;
+    spectrumTitle.setBounds(22, 732, 114, 22);
+    preSpecButton.setBounds(138, 732, 50, 22);
+    postSpecButton.setBounds(192, 732, 54, 22);
+    meterTitle.setBounds(16 + specW + 12, 732, meterW, 22);
+
+    // Bottom Mixer Strip (BELOW Spectrum: y=896..1040)
+    mixerTitle.setBounds(26, 902, 280, 18);
+    scanButton.setBounds(26, 930, 82, 92);
 
     const int chStartX = 122;
     const int outBlockW = 290;
@@ -1722,18 +1875,18 @@ void MainComponent::resized()
     {
         const int x = chStartX + ch * chW;
         const int w = chW - 14;
-        mixChLabels[static_cast<size_t>(ch)].setBounds(x, 836, w - 38, 22);
-        mixMuteButtons[static_cast<size_t>(ch)].setBounds(x + w - 34, 836, 32, 22);
-        mixDeviceBoxes[static_cast<size_t>(ch)].setBounds(x, 862, w, 24);
-        mixVolSliders[static_cast<size_t>(ch)].setBounds(x, 892, w, 26);
+        mixChLabels[static_cast<size_t>(ch)].setBounds(x, 926, w - 38, 22);
+        mixMuteButtons[static_cast<size_t>(ch)].setBounds(x + w - 34, 926, 32, 22);
+        mixDeviceBoxes[static_cast<size_t>(ch)].setBounds(x, 952, w, 24);
+        mixVolSliders[static_cast<size_t>(ch)].setBounds(x, 982, w, 26);
     }
 
     // Output Volume + Master Volume on right side of Mixer strip
     const int ox = getWidth() - outBlockW - 24;
-    outVolLabel.setBounds(ox, 848, 62, 24);
-    outputVolSlider.setBounds(ox + 64, 848, outBlockW - 64, 26);
-    masterLabel.setBounds(ox, 890, 62, 24);
-    masterGain.setBounds(ox + 64, 890, outBlockW - 64, 26);
+    outVolLabel.setBounds(ox, 938, 62, 24);
+    outputVolSlider.setBounds(ox + 64, 938, outBlockW - 64, 26);
+    masterLabel.setBounds(ox, 980, 62, 24);
+    masterGain.setBounds(ox + 64, 980, outBlockW - 64, 26);
 }
 
 void MainComponent::mouseDown(const juce::MouseEvent& e)
@@ -1806,6 +1959,13 @@ void MainComponent::sliderValueChanged(juce::Slider* s)
     if (s == &bassCutFreqSlider) { engine.setChannelBassCutFreqHz(activeChannel, static_cast<float>(s->getValue())); updateEqCurve(); return; }
     if (s == &bassCutDbSlider)   { engine.setChannelBassCutDb(activeChannel, static_cast<float>(s->getValue())); updateEqCurve(); return; }
     if (s == &bassCutQSlider)    { engine.setChannelBassCutQ(activeChannel, static_cast<float>(s->getValue())); updateEqCurve(); return; }
+    for (int i = 0; i < 3; ++i)
+        if (s == &imgSliders[i]) { engine.setImagerWidth(i, static_cast<float>(s->getValue())); return; }
+    if (s == &mbRatioSlider)     { engine.setMultibandRatio(static_cast<float>(s->getValue())); return; }
+    if (s == &mbAtkSlider)       { engine.setMultibandAttackMs(static_cast<float>(s->getValue())); return; }
+    if (s == &mbRelSlider)       { engine.setMultibandReleaseMs(static_cast<float>(s->getValue())); return; }
+    if (s == &xLoSlider)         { engine.setCrossoverHz(0, static_cast<float>(s->getValue())); return; }
+    if (s == &xHiSlider)         { engine.setCrossoverHz(1, static_cast<float>(s->getValue())); return; }
     if (s == &hpfSlider)        { engine.setChannelHighPassHz(activeChannel, static_cast<float>(s->getValue())); updateEqCurve(); return; }
     if (s == &lpfSlider)        { engine.setChannelLowPassHz(activeChannel, static_cast<float>(s->getValue())); updateEqCurve(); return; }
 
@@ -1867,6 +2027,26 @@ void MainComponent::buttonClicked(juce::Button* b)
     else if (b == &undoButton)      performUndo();
     else if (b == &preSpecButton)   { engine.setSpectrumPost(false); updateSpectrumButtonStyles(); saveSettings(); }
     else if (b == &postSpecButton)  { engine.setSpectrumPost(true);  updateSpectrumButtonStyles(); saveSettings(); }
+    else if (b == &pingPongButton)
+    {
+        const bool cur = engine.getChannelParameter(activeChannel, RoyalAudioEngine::DelayPingPong) >= 0.5f;
+        engine.setChannelParameter(activeChannel, RoyalAudioEngine::DelayPingPong, cur ? 0.0f : 1.0f);
+        updateDynamicsButtonStyles();
+        saveSettings();
+    }
+    else if ([&]() {
+        for (int i = 0; i < fxModCount; ++i)
+        {
+            if (b == &fxPowerButtons[static_cast<size_t>(i)])
+            {
+                engine.setChannelFxEnabled(activeChannel, i, !engine.isChannelFxEnabled(activeChannel, i));
+                updateDynamicsButtonStyles();
+                saveSettings();
+                return true;
+            }
+        }
+        return false;
+    }()) {}
     else if (b == &bassCutButton)
     {
         if (activeChannel != 1)
