@@ -190,7 +190,7 @@ void RoyalAudioEngine::clearProcessingStateOnAudioThread() noexcept
         ch.reverb.reset();
         ch.peak.store(0.0f, std::memory_order_relaxed);
         {
-            const double fs = juce::jmax(8000.0, currentSampleRate);
+            const double fs = juce::jmax(8000.0, sampleRate);
             // ITU-R BS.1770-4 Stage 1: High-shelf pre-filter (+4 dB @ 1681.97 Hz)
             const double db = 3.999843853973347;
             const double f0 = 1681.974450955533;
