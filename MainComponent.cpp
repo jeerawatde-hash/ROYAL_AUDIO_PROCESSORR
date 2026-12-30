@@ -306,8 +306,8 @@ MainComponent::MainComponent()
 
     setupHSlider(hpfLabel, "HPF", hpfSlider, 20.0, 200.0, 1.0, 20.0, " Hz", 54);
     setupHSlider(lpfLabel, "LPF", lpfSlider, 4000.0, 20000.0, 50.0, 20000.0, " Hz", 62);
-    setupHSlider(agcTargetLabel, "TARGET", agcTargetSlider, -24.0, -6.0, 0.5, -14.0, " dB", 54);
-    setupHSlider(agcBoostLabel, "MAX BOOST", agcBoostSlider, 0.0, 12.0, 0.5, 6.0, " dB", 52);
+    setupHSlider(agcTargetLabel, "TARGET", agcTargetSlider, -28.0, -6.0, 0.5, -14.0, " dB", 54);
+    setupHSlider(agcBoostLabel, "MAX BOOST", agcBoostSlider, 0.0, 18.0, 0.5, 12.0, " dB", 52);
     setupHSlider(mbLowLabel, "LOW <180", mbLowSlider, -36.0, 0.0, 0.5, -18.0, " dB", 54);
     setupHSlider(mbMidLabel, "MID", mbMidSlider, -36.0, 0.0, 0.5, -18.0, " dB", 54);
     setupHSlider(mbHighLabel, "HIGH >3.5k", mbHighSlider, -36.0, 0.0, 0.5, -18.0, " dB", 54);
@@ -1201,8 +1201,8 @@ void MainComponent::restoreSettings()
     engine.setSpectrumPost(xml->getBoolAttribute("postSpectrum", true));
 
     engine.setAgcEnabled(xml->getBoolAttribute("agcEnabled", false));
-    agcTargetSlider.setValue(juce::jlimit(-24.0, -6.0, xml->getDoubleAttribute("agcTargetDb", -14.0)), juce::dontSendNotification);
-    agcBoostSlider.setValue(juce::jlimit(0.0, 12.0, xml->getDoubleAttribute("agcMaxBoostDb", 6.0)), juce::dontSendNotification);
+    agcTargetSlider.setValue(juce::jlimit(-28.0, -6.0, xml->getDoubleAttribute("agcTargetDb", -14.0)), juce::dontSendNotification);
+    agcBoostSlider.setValue(juce::jlimit(0.0, 18.0, xml->getDoubleAttribute("agcMaxBoostDb", 12.0)), juce::dontSendNotification);
     engine.setAgcTargetDb(static_cast<float>(agcTargetSlider.getValue()));
     engine.setAgcMaxBoostDb(static_cast<float>(agcBoostSlider.getValue()));
 
@@ -1257,8 +1257,8 @@ void MainComponent::restoreSettings()
         engine.setChannelHighPassHz(ch, static_cast<float>(cXml->getDoubleAttribute("hpfHz", ch == 1 ? 80.0 : 20.0)));
         engine.setChannelLowPassHz(ch, static_cast<float>(cXml->getDoubleAttribute("lpfHz", 20000.0)));
         engine.setChannelAgcEnabled(ch, cXml->getBoolAttribute("agcEnabled", xml->getBoolAttribute("agcEnabled", false)));
-        engine.setChannelAgcTargetDb(ch, static_cast<float>(juce::jlimit(-24.0, -6.0, cXml->getDoubleAttribute("agcTargetDb", xml->getDoubleAttribute("agcTargetDb", -14.0)))));
-        engine.setChannelAgcMaxBoostDb(ch, static_cast<float>(juce::jlimit(0.0, 12.0, cXml->getDoubleAttribute("agcMaxBoostDb", xml->getDoubleAttribute("agcMaxBoostDb", 6.0)))));
+        engine.setChannelAgcTargetDb(ch, static_cast<float>(juce::jlimit(-28.0, -6.0, cXml->getDoubleAttribute("agcTargetDb", xml->getDoubleAttribute("agcTargetDb", -14.0)))));
+        engine.setChannelAgcMaxBoostDb(ch, static_cast<float>(juce::jlimit(0.0, 18.0, cXml->getDoubleAttribute("agcMaxBoostDb", xml->getDoubleAttribute("agcMaxBoostDb", 12.0)))));
         engine.setChannelBassCutEnabled(ch, cXml->getBoolAttribute("bassCutEnabled", false));
         engine.setChannelBassCutFreqHz(ch, static_cast<float>(juce::jlimit(40.0, 180.0, cXml->getDoubleAttribute("bassCutFreqHz", 95.0))));
         engine.setChannelBassCutDb(ch, static_cast<float>(juce::jlimit(-18.0, 0.0, cXml->getDoubleAttribute("bassCutDb", -3.0))));
