@@ -189,7 +189,44 @@ void RoyalAudioEngine::clearProcessingStateOnAudioThread() noexcept
         ch.exciterLow = { 0.0f, 0.0f };
         ch.reverb.reset();
         ch.peak.store(0.0f, std::memory_order_relaxed);
+        {
+            const double fs = juce::jmax(8000.0, currentSampleRate);
+            // ITU-R BS.1770-4 Stage 1: High-shelf pre-filter (+4 dB @ 1681.97 Hz)
+            const double db = 3.999843853973347;
+            const double f0 = 1681.974450955533;
+            const double Q = 0.7071752369554196;
+            const double K = std::tan(juce::MathConstants<double>::pi * f0 / fs);
+            const double Vh = std::pow(10.0, db / 20.0);
+            const double Vb = std::pow(Vh, 0.4996667741545416);
+            const double a0 = 1.0 + K / Q + K * K;
+            auto shelfCoeffs = juce::dsp::IIR::Coefficients<float>::Ptr(new juce::dsp::IIR::Coefficients<float>(
+                static_cast<float>((Vh + Vb * K / Q + K * K) / a0),
+                static_cast<float>((2.0 * (K * K - Vh)) / a0),
+                static_cast<float>((Vh - Vb * K / Q + K * K) / a0),
+                1.0f,
+                static_cast<float>((2.0 * (K * K - 1.0)) / a0),
+                static_cast<float>((1.0 - K / Q + K * K) / a0)));
+            // ITU-R BS.1770-4 Stage 2: RLB high-pass weighting (38.135 Hz)
+            const double f0hp = 38.13547087602444;
+            const double Qhp = 0.5003270373238773;
+            const double Khp = std::tan(juce::MathConstants<double>::pi * f0hp / fs);
+            const double a0hp = 1.0 + Khp / Qhp + Khp * Khp;
+            auto hpCoeffs = juce::dsp::IIR::Coefficients<float>::Ptr(new juce::dsp::IIR::Coefficients<float>(
+                1.0f, -2.0f, 1.0f,
+                1.0f,
+                static_cast<float>((2.0 * (Khp * Khp - 1.0)) / a0hp),
+                static_cast<float>((1.0 - Khp / Qhp + Khp * Khp) / a0hp)));
+            for (int s = 0; s < 2; ++s)
+            {
+                ch.agcKwShelf[static_cast<size_t>(s)].coefficients = shelfCoeffs;
+                ch.agcKwShelf[static_cast<size_t>(s)].reset();
+                ch.agcKwHp[static_cast<size_t>(s)].coefficients = hpCoeffs;
+                ch.agcKwHp[static_cast<size_t>(s)].reset();
+            }
+        }
         ch.agcRmsSq = 0.0f;
+        ch.agcSlowSq = 0.0f;
+        ch.agcSilenceSamples = 0;
         ch.agcGain = 1.0f;
         ch.agcCurrentGainDb.store(0.0f, std::memory_order_relaxed);
     }
@@ -476,7 +513,7 @@ bool RoyalAudioEngine::isChannelAgcEnabled(int ch) const noexcept
 void RoyalAudioEngine::setChannelAgcTargetDb(int ch, float db) noexcept
 {
     if (ch >= 0 && ch < channelCount)
-        channels[static_cast<size_t>(ch)].agcTargetDb.store(juce::jlimit(-24.0f, -6.0f, db), std::memory_order_relaxed);
+        channels[static_cast<size_t>(ch)].agcTargetDb.store(juce::jlimit(-28.0f, -6.0f, db), std::memory_order_relaxed);
 }
 float RoyalAudioEngine::getChannelAgcTargetDb(int ch) const noexcept
 {
@@ -485,11 +522,11 @@ float RoyalAudioEngine::getChannelAgcTargetDb(int ch) const noexcept
 void RoyalAudioEngine::setChannelAgcMaxBoostDb(int ch, float db) noexcept
 {
     if (ch >= 0 && ch < channelCount)
-        channels[static_cast<size_t>(ch)].agcMaxBoostDb.store(juce::jlimit(0.0f, 12.0f, db), std::memory_order_relaxed);
+        channels[static_cast<size_t>(ch)].agcMaxBoostDb.store(juce::jlimit(0.0f, 18.0f, db), std::memory_order_relaxed);
 }
 float RoyalAudioEngine::getChannelAgcMaxBoostDb(int ch) const noexcept
 {
-    return (ch >= 0 && ch < channelCount) ? channels[static_cast<size_t>(ch)].agcMaxBoostDb.load(std::memory_order_relaxed) : 6.0f;
+    return (ch >= 0 && ch < channelCount) ? channels[static_cast<size_t>(ch)].agcMaxBoostDb.load(std::memory_order_relaxed) : 12.0f;
 }
 float RoyalAudioEngine::getChannelAgcCurrentGainDb(int ch) const noexcept
 {
@@ -910,39 +947,91 @@ void RoyalAudioEngine::audioDeviceIOCallbackWithContext(
             }
         }
 
-        // Per-channel Auto-Leveler (AGC) so channels never pump each other
+        // V2.6 Per-channel True K-Weighted LUFS Auto-Leveler (ITU-R BS.1770)
+        // Measures perceived loudness across bass/mid/treble equally, holds gain during
+        // inter-track silence, and adapts faster on big song-to-song jumps.
         float postChPeak = 0.0f;
         if (!bp && ch.agcEnabled.load(std::memory_order_relaxed))
         {
-            const float targetRms = juce::Decibels::decibelsToGain(ch.agcTargetDb.load(std::memory_order_relaxed));
-            const float maxBoost = juce::Decibels::decibelsToGain(ch.agcMaxBoostDb.load(std::memory_order_relaxed));
-            const float minGain = juce::Decibels::decibelsToGain(-12.0f);
-            constexpr float silenceFloorSq = 1.58e-5f;
+            const float targetLufs = ch.agcTargetDb.load(std::memory_order_relaxed);
+            const float maxBoostDb = ch.agcMaxBoostDb.load(std::memory_order_relaxed);
+            const float maxBoost = juce::Decibels::decibelsToGain(maxBoostDb);
+            const float minGain = juce::Decibels::decibelsToGain(-18.0f);
 
-            const float rmsCoeff = std::exp(-1.0f / (0.400f * sr));
-            const float gainDownCoeff = std::exp(-1.0f / (0.600f * sr));
-            const float gainUpCoeff = std::exp(-1.0f / (2.200f * sr));
-            const float idleRelaxCoeff = std::exp(-1.0f / (4.000f * sr));
+            // Absolute gate: -46 LUFS (silence / pause between songs)
+            constexpr float gateLufs = -46.0f;
+            const int holdLimitSamples = static_cast<int>(sr * 15.0f);
+
+            const float fastCoeff = std::exp(-1.0f / (0.350f * sr));
+            const float slowCoeff = std::exp(-1.0f / (1.800f * sr));
+            // Dual-speed tracking coefficients
+            const float downFastCoeff = std::exp(-1.0f / (0.220f * sr));
+            const float upFastCoeff   = std::exp(-1.0f / (0.550f * sr));
+            const float downSlowCoeff = std::exp(-1.0f / (0.800f * sr));
+            const float upSlowCoeff   = std::exp(-1.0f / (1.800f * sr));
+            const float idleRelaxCoeff = std::exp(-1.0f / (8.000f * sr));
 
             for (int i = 0; i < safeN; ++i)
             {
                 const float l = scratchL[static_cast<size_t>(i)];
                 const float r = scratchR[static_cast<size_t>(i)];
-                const float pwr = 0.5f * (l * l + r * r);
-                ch.agcRmsSq = rmsCoeff * ch.agcRmsSq + (1.0f - rmsCoeff) * pwr;
 
-                float desiredGain = 1.0f;
-                float coeff = idleRelaxCoeff;
-                if (ch.agcRmsSq > silenceFloorSq)
+                // K-weighting sidechain (BS.1770-4)
+                const float kl = ch.agcKwHp[0].processSample(ch.agcKwShelf[0].processSample(l));
+                const float kr = ch.agcKwHp[1].processSample(ch.agcKwShelf[1].processSample(r));
+                const float kwPwr = 0.5f * (kl * kl + kr * kr);
+
+                ch.agcRmsSq = fastCoeff * ch.agcRmsSq + (1.0f - fastCoeff) * kwPwr;
+                ch.agcSlowSq = slowCoeff * ch.agcSlowSq + (1.0f - slowCoeff) * kwPwr;
+
+                const float fastLufs = -0.691f + 10.0f * std::log10(ch.agcRmsSq + 1.0e-12f);
+                const float slowLufs = -0.691f + 10.0f * std::log10(ch.agcSlowSq + 1.0e-12f);
+
+                float desiredGain = ch.agcGain;
+                float coeff = 1.0f;
+
+                if (fastLufs > gateLufs)
                 {
-                    const float rms = std::sqrt(ch.agcRmsSq);
-                    desiredGain = juce::jlimit(minGain, maxBoost, targetRms / juce::jmax(rms, 1.0e-6f));
-                    coeff = (desiredGain < ch.agcGain) ? gainDownCoeff : gainUpCoeff;
+                    ch.agcSilenceSamples = 0;
+                    // Blend fast and slow loudness for fast song transitions + smooth steadiness
+                    const float effLufs = (std::abs(fastLufs - slowLufs) > 5.0f) ? fastLufs
+                                                                                  : (0.45f * fastLufs + 0.55f * slowLufs);
+                    const float errDb = targetLufs - effLufs;
+                    const float clampedDb = juce::jlimit(-18.0f, maxBoostDb, errDb);
+                    desiredGain = juce::jlimit(minGain, maxBoost, juce::Decibels::decibelsToGain(clampedDb));
+
+                    const bool isBigJump = (std::abs(desiredGain - ch.agcGain) > 0.35f * juce::jmax(ch.agcGain, 0.25f));
+                    if (desiredGain < ch.agcGain)
+                        coeff = isBigJump ? downFastCoeff : downSlowCoeff;
+                    else
+                        coeff = isBigJump ? upFastCoeff : upSlowCoeff;
+                }
+                else
+                {
+                    // Silence hold: keep gain steady between tracks, relax slowly only after long silence
+                    if (ch.agcSilenceSamples < holdLimitSamples)
+                    {
+                        ++ch.agcSilenceSamples;
+                        desiredGain = ch.agcGain;
+                        coeff = 1.0f;
+                    }
+                    else
+                    {
+                        desiredGain = 1.0f;
+                        coeff = idleRelaxCoeff;
+                    }
                 }
 
                 ch.agcGain = coeff * ch.agcGain + (1.0f - coeff) * desiredGain;
-                const float ol = l * ch.agcGain;
-                const float orr = r * ch.agcGain;
+
+                // Instant peak safety guard so boosting quiet intros never clips harshly
+                const float samplePeak = juce::jmax(std::abs(l), std::abs(r));
+                const float applyGain = (samplePeak * ch.agcGain > 0.98f && samplePeak > 1.0e-5f)
+                                        ? (0.98f / samplePeak)
+                                        : ch.agcGain;
+
+                const float ol = l * applyGain;
+                const float orr = r * applyGain;
                 scratchL[static_cast<size_t>(i)] = ol;
                 scratchR[static_cast<size_t>(i)] = orr;
                 postChPeak = juce::jmax(postChPeak, std::abs(ol), std::abs(orr));

@@ -612,7 +612,7 @@ private:
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>ROYAL AUDIO V2.5 Remote</title>
+<title>ROYAL AUDIO V2.6 Remote</title>
 <style>
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{margin:0;padding:12px 12px 42px;background:#0b1120;color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
@@ -659,7 +659,7 @@ input[type=range]{width:100%;height:26px;accent-color:#38bdf8;margin:0}
 </head>
 <body>
 <div class="hdr">
-  <div class="title">ROYAL AUDIO V2.5 REMOTE</div>
+  <div class="title">ROYAL AUDIO V2.6 REMOTE</div>
   <div class="badge" id="conn">CONNECTING</div>
 </div>
 <div class="status" id="status">Loading...</div>
@@ -706,12 +706,12 @@ input[type=range]{width:100%;height:26px;accent-color:#38bdf8;margin:0}
     <button class="btn" id="btnMb" onclick="toggleMb()">3-BAND: OFF</button>
   </div>
   <div class="sl-row">
-    <div class="sl-top"><span>AGC TARGET</span><span class="sl-val" id="vAgcTarget">-14.0 dB</span></div>
-    <input type="range" id="agctarget" min="-24" max="-6" step="0.5" oninput="onSlider('agctarget',this.value)">
+    <div class="sl-top"><span>LUFS AUTO TARGET</span><span class="sl-val" id="vAgcTarget">-14.0 dB</span></div>
+    <input type="range" id="agctarget" min="-28" max="-6" step="0.5" oninput="onSlider('agctarget',this.value)">
   </div>
   <div class="sl-row">
-    <div class="sl-top"><span>AGC MAX BOOST</span><span class="sl-val" id="vAgcBoost">6.0 dB</span></div>
-    <input type="range" id="agcboost" min="0" max="12" step="0.5" oninput="onSlider('agcboost',this.value)">
+    <div class="sl-top"><span>AGC MAX BOOST</span><span class="sl-val" id="vAgcBoost">12.0 dB</span></div>
+    <input type="range" id="agcboost" min="0" max="18" step="0.5" oninput="onSlider('agcboost',this.value)">
   </div>
   <div class="sl-row">
     <div class="sl-top"><span>3-BAND LOW (&lt;XLO)</span><span class="sl-val" id="vMb0">-18.0 dB</span></div>
@@ -979,7 +979,7 @@ function poll(){
       });
 
       const at = document.getElementById("agcTitle");
-      if(at) at.textContent = (CH_SHORT[ac]||"CH") + " AGC / 3-BAND";
+      if(at) at.textContent = (CH_SHORT[ac]||"CH") + " LUFS AUTO / 3-BAND";
 
       bypass = !!s.bypass;
       const bb = document.getElementById("btnBypass");

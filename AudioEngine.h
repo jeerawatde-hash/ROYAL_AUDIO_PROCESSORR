@@ -289,9 +289,14 @@ private:
 
         std::atomic<bool> agcEnabled { false };
         std::atomic<float> agcTargetDb { -14.0f };
-        std::atomic<float> agcMaxBoostDb { 6.0f };
+        std::atomic<float> agcMaxBoostDb { 12.0f };
         std::atomic<float> agcCurrentGainDb { 0.0f };
+        // ITU-R BS.1770 K-Weighting filters (high-shelf + RLB high-pass)
+        std::array<juce::dsp::IIR::Filter<float>, 2> agcKwShelf;
+        std::array<juce::dsp::IIR::Filter<float>, 2> agcKwHp;
         float agcRmsSq = 0.0f;
+        float agcSlowSq = 0.0f;
+        int agcSilenceSamples = 0;
         float agcGain = 1.0f;
     };
 

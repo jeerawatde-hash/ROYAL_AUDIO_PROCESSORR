@@ -1534,8 +1534,8 @@ void MainComponent::handleRemoteCommand(const juce::String& key, const juce::Str
         saveSettings();
         return;
     }
-    if (key == "agctarget") { agcTargetSlider.setValue(juce::jlimit(-24.0, -6.0, value.getDoubleValue()), juce::sendNotificationSync); return; }
-    if (key == "agcboost") { agcBoostSlider.setValue(juce::jlimit(0.0, 12.0, value.getDoubleValue()), juce::sendNotificationSync); return; }
+    if (key == "agctarget") { agcTargetSlider.setValue(juce::jlimit(-28.0, -6.0, value.getDoubleValue()), juce::sendNotificationSync); return; }
+    if (key == "agcboost") { agcBoostSlider.setValue(juce::jlimit(0.0, 18.0, value.getDoubleValue()), juce::sendNotificationSync); return; }
     if (key == "mb")
     {
         engine.setMultibandEnabled(value == "1" || value == "true");
